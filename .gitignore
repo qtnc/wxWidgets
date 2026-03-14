@@ -455,6 +455,7 @@
 
 /3rdparty/webview2
 /build/cmake/output/
+CMakeUserPresets.json
 CMakePresetsUser.json
 
 *.dll

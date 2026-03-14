@@ -26,7 +26,6 @@
 #include "wx/combobox.h"
 #include "wx/tglbtn.h"
 #include "wx/wrapsizer.h"
-#include "wx/checkbox.h"
 
 // -- application --
 
@@ -64,6 +63,7 @@ public:
         ID_DEFAULT_PROVIDER,
         ID_AUI_PROVIDER,
         ID_MSW_PROVIDER,
+        ID_MSW_FLAT_PROVIDER,
         ID_MAIN_TOOLBAR,
         ID_POSITION_TOP,
         ID_POSITION_TOP_ICONS,
@@ -81,9 +81,6 @@ public:
         ID_CHANGE_TEXT1,
         ID_CHANGE_TEXT2,
         ID_UI_CHANGE_TEXT_UPDATED,
-        ID_3CHECK,
-        ID_UI_2CHECK_UPDATED,
-        ID_UI_3CHECK_UPDATED,
         ID_REMOVE_PAGE,
         ID_HIDE_PAGES,
         ID_SHOW_PAGES,
@@ -99,7 +96,6 @@ public:
 
     void OnEnableUpdateUI(wxUpdateUIEvent& evt);
     void OnCheckUpdateUI(wxUpdateUIEvent& evt);
-    void OnCheckboxUpdateUI(wxUpdateUIEvent& evt);
     void OnChangeTextUpdateUI(wxUpdateUIEvent& evt);
     void OnCheck(wxRibbonButtonBarEvent& evt);
     void OnEnable(wxRibbonButtonBarEvent& evt);
@@ -124,6 +120,7 @@ public:
     void OnDefaultProvider(wxRibbonButtonBarEvent& evt);
     void OnAUIProvider(wxRibbonButtonBarEvent& evt);
     void OnMSWProvider(wxRibbonButtonBarEvent& evt);
+    void OnMSWFlatProvider(wxRibbonButtonBarEvent& evt);
     void OnJustify(wxRibbonToolBarEvent& evt);
     void OnJustifyUpdateUI(wxUpdateUIEvent& evt);
     void OnNew(wxRibbonToolBarEvent& evt);
@@ -209,14 +206,13 @@ EVT_RIBBONBUTTONBAR_CLICKED(ID_UI_ENABLE_UPDATED, MyFrame::OnEnableUpdated)
 EVT_UPDATE_UI(ID_UI_ENABLE_UPDATED, MyFrame::OnEnableUpdateUI)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_CHECK, MyFrame::OnCheck)
 EVT_UPDATE_UI(ID_UI_CHECK_UPDATED, MyFrame::OnCheckUpdateUI)
-EVT_UPDATE_UI(ID_UI_2CHECK_UPDATED, MyFrame::OnCheckboxUpdateUI)
-EVT_UPDATE_UI(ID_UI_3CHECK_UPDATED, MyFrame::OnCheckboxUpdateUI)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_CHANGE_TEXT1, MyFrame::OnChangeText1)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_CHANGE_TEXT2, MyFrame::OnChangeText2)
 EVT_UPDATE_UI(ID_UI_CHANGE_TEXT_UPDATED, MyFrame::OnChangeTextUpdateUI)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_DEFAULT_PROVIDER, MyFrame::OnDefaultProvider)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_AUI_PROVIDER, MyFrame::OnAUIProvider)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_MSW_PROVIDER, MyFrame::OnMSWProvider)
+EVT_RIBBONBUTTONBAR_CLICKED(ID_MSW_FLAT_PROVIDER, MyFrame::OnMSWFlatProvider)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_SELECTION_EXPAND_H, MyFrame::OnSelectionExpandHButton)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_SELECTION_EXPAND_V, MyFrame::OnSelectionExpandVButton)
 EVT_RIBBONBUTTONBAR_CLICKED(ID_SELECTION_CONTRACT, MyFrame::OnSelectionContractButton)
@@ -413,6 +409,7 @@ MyFrame::MyFrame()
             wxArtProvider::GetBitmap(wxART_QUESTION, wxART_OTHER, wxSize(32, 32)));
         provider_bar->AddButton(ID_AUI_PROVIDER, "AUI Provider", aui_style_xpm);
         provider_bar->AddButton(ID_MSW_PROVIDER, "MSW Provider", msw_style_xpm);
+        provider_bar->AddButton(ID_MSW_FLAT_PROVIDER, "MSW Flat Provider", msw_style_xpm);
         wxRibbonPanel *primary_panel = new wxRibbonPanel(scheme, wxID_ANY,
             "Primary Colour", colours_xpm);
         m_primary_gallery = PopulateColoursPanel(primary_panel,
@@ -444,34 +441,6 @@ MyFrame::MyFrame()
         bar->AddButton(ID_CHANGE_TEXT1, "One", ribbon_xpm);
         bar->AddButton(ID_CHANGE_TEXT2, "Two", ribbon_xpm);
         bar->AddButton(ID_UI_CHANGE_TEXT_UPDATED, "Zero", ribbon_xpm);
-
-#if wxUSE_CHECKBOX
-        panel = new wxRibbonPanel(page, wxID_ANY, "3State",
-                                                    wxNullBitmap, wxDefaultPosition, wxDefaultSize,
-                                                    wxRIBBON_PANEL_DEFAULT_STYLE);
-        wxSizer* sizer = new wxBoxSizer(wxVERTICAL);
-        panel->SetSizer(sizer);
-        wxCheckBox* checkbox1 = new wxCheckBox(panel, ID_3CHECK,
-                                                    "Checkbox",
-                                                    wxDefaultPosition, wxDefaultSize,
-                                                    wxCHK_3STATE | wxCHK_ALLOW_3RD_STATE_FOR_USER);
-        checkbox1->SetMinSize(checkbox1->GetSizeFromText(checkbox1->GetLabelText()));
-        sizer->Add(checkbox1, 0, wxALL | wxEXPAND);
-        wxCheckBox* checkbox2 = new wxCheckBox(panel, ID_UI_2CHECK_UPDATED,
-                                                    "2Checkbox UI Updated",
-                                                    wxDefaultPosition, wxDefaultSize,
-                                                    wxCHK_2STATE);
-        checkbox2->SetMinSize(checkbox2->GetSizeFromText(checkbox2->GetLabelText()));
-        checkbox2->Disable();
-        sizer->Add(checkbox2, 0, wxALL | wxEXPAND);
-        wxCheckBox* checkbox3 = new wxCheckBox(panel, ID_UI_3CHECK_UPDATED,
-                                                    "3Checkbox UI Updated",
-                                                    wxDefaultPosition, wxDefaultSize,
-                                                    wxCHK_3STATE);
-        checkbox3->SetMinSize(checkbox3->GetSizeFromText(checkbox3->GetLabelText()));
-        checkbox3->Disable();
-        sizer->Add(checkbox3, 0, wxALL | wxEXPAND);
-#endif
 
         //Also set the general disabled text colour:
         wxRibbonArtProvider* artProvider = m_ribbon->GetArtProvider();
@@ -769,33 +738,6 @@ void MyFrame::OnEnableUpdateUI(wxUpdateUIEvent& evt)
 void MyFrame::OnCheckUpdateUI(wxUpdateUIEvent& evt)
 {
     evt.Check(m_bChecked);
-}
-
-void MyFrame::OnCheckboxUpdateUI(wxUpdateUIEvent& evt)
-{
-#if wxUSE_CHECKBOX
-    wxASSERT(evt.IsCheckable());
-    wxCheckBox* cb = wxDynamicCast(evt.GetEventObject(), wxCheckBox);
-    wxWindow* parent = cb->GetParent();
-    wxWindow* wnd = parent->FindWindow(ID_3CHECK);
-    wxCheckBox* src = wxCheckCast<wxCheckBox>(wnd);
-    if (!evt.Is3State())
-    {
-        if (src->Get3StateValue() != wxCHK_UNDETERMINED)
-        {
-            evt.Show(true);
-            evt.Check(src->Get3StateValue() != wxCHK_UNCHECKED);
-        }
-        else
-        {
-            evt.Show(false);
-        }
-    }
-    else
-    {
-        evt.Set3StateValue(src->Get3StateValue());
-    }
-#endif
 }
 
 void MyFrame::OnChangeTextUpdateUI(wxUpdateUIEvent& evt)
@@ -1135,6 +1077,12 @@ void MyFrame::OnMSWProvider(wxRibbonButtonBarEvent& WXUNUSED(evt))
 {
     m_ribbon->DismissExpandedPanel();
     SetArtProvider(new wxRibbonMSWArtProvider);
+}
+
+void MyFrame::OnMSWFlatProvider(wxRibbonButtonBarEvent& WXUNUSED(evt))
+{
+    m_ribbon->DismissExpandedPanel();
+    SetArtProvider(new wxRibbonMSWFlatArtProvider);
 }
 
 void MyFrame::SetArtProvider(wxRibbonArtProvider *prov)

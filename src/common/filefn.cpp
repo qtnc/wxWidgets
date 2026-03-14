@@ -601,7 +601,7 @@ wxRenameFile(const wxString& file1, const wxString& file2, bool overwrite)
 
     if ( !overwrite && wxFileExists(file2) )
     {
-        wxLogSysError
+        wxLogError
         (
             _("Failed to rename the file '%s' to '%s' because the destination file already exists."),
             file1.c_str(), file2.c_str()
@@ -640,6 +640,15 @@ bool wxRemoveFile(const wxString& file)
     }
     return res == 0;
 }
+
+#ifndef wxHAS_MOVE_TO_TRASH
+
+bool wxMoveToTrash(const wxString& WXUNUSED(path))
+{
+    return false;
+}
+
+#endif // !wxHAS_MOVE_TO_TRASH
 
 bool wxMkdir(const wxString& dir, int perm)
 {

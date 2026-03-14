@@ -36,6 +36,7 @@
 #include "wx/filename.h"
 #include "wx/metafile.h"
 #include "wx/settings.h"
+#include "wx/stdpaths.h"
 #if wxUSE_SVG
 #include "wx/dcsvg.h"
 #endif
@@ -97,7 +98,7 @@ public:
     // return: if OnInit() returns false, the application terminates)
     virtual bool OnInit() override;
 
-    virtual int OnExit() override { DeleteBitmaps(); return 0; }
+    virtual int OnExit() override { DeleteBitmaps(); return wxApp::OnExit(); }
 
     // Get the menu ID corresponding to the initially selected appearance.
     int GetInitialAppearanceMenuId() const { return m_initialAppearanceMenuId; }
@@ -271,13 +272,43 @@ public:
     }
 #endif // wxUSE_GRAPHICS_CONTEXT
 
+    void OnAutoscrollOuter(wxCommandEvent& WXUNUSED(event))
+    {
+        m_outerScrollEnabled = false;
+        m_canvas->DisableAutoScrollOutside();
+    }
+
+    void OnAutoscrollOuterUpdateUI(wxUpdateUIEvent& event)
+    {
+        event.Check(m_outerScrollEnabled);
+        event.Enable(m_outerScrollEnabled);
+    }
+
+    void OnAutoscrollInner(wxCommandEvent& WXUNUSED(event))
+    {
+        m_innerScrollWidth = FromDIP(16) - m_innerScrollWidth;
+        m_canvas->EnableAutoScrollInside(m_innerScrollWidth);
+    }
+
+    void OnAutoscrollInnerUpdateUI(wxUpdateUIEvent& event)
+    {
+        event.Check(m_innerScrollWidth != 0);
+    }
+
     void OnBuffer(wxCommandEvent& event);
     void OnCopy(wxCommandEvent& event);
+#if wxUSE_FILEDLG
     void OnSave(wxCommandEvent& event);
+#endif
     void OnShow(wxCommandEvent &event);
+    void OnMoveMouse(wxCommandEvent &event);
     void OnOption(wxCommandEvent &event);
     void OnBoundingBox(wxCommandEvent& evt);
     void OnBoundingBoxUpdateUI(wxUpdateUIEvent& evt);
+#if defined(__WXOSX__) && wxOSX_USE_IPHONE
+    // for iOS versions with no app menubar
+    void OnKeyDown(wxKeyEvent &event);
+#endif
 
 #if wxUSE_COLOURDLG
     wxColour SelectColour();
@@ -306,6 +337,9 @@ public:
     MyCanvas   *m_canvas;
     wxMenuItem *m_menuItemUseDC;
 private:
+    bool        m_outerScrollEnabled = true;
+    int         m_innerScrollWidth = 0;
+
     // any class wishing to process wxWidgets events must use this macro
     wxDECLARE_EVENT_TABLE();
 };
@@ -366,6 +400,8 @@ enum
 #if wxUSE_GRAPHICS_CONTEXT
     File_AntiAliasing,
 #endif
+    File_AutoscrollOuter,
+    File_AutoscrollInner,
     File_Copy,
     File_Save,
 
@@ -392,6 +428,7 @@ enum
     LogicalOrigin_MoveRight,
     LogicalOrigin_Set,
     LogicalOrigin_Restore,
+    LogicalOrigin_MoveMouse,
 
 #if wxUSE_DC_TRANSFORM_MATRIX
     TransformMatrix_Set,
@@ -459,6 +496,7 @@ bool MyApp::LoadImages()
     pathList.Add("..");
     pathList.Add("../drawing");
     pathList.Add("../../../samples/drawing");
+    pathList.Add(wxStandardPaths::Get().GetResourcesDir());
 
     wxString path = pathList.FindValidPath("pat4.bmp");
     if ( !path )
@@ -584,7 +622,7 @@ bool MyApp::DoSetAppearance(int menuId)
     switch ( SetAppearance(Appearance(menuId - Colour_AppearanceSystem)) )
     {
         case wxApp::AppearanceResult::Failure:
-            wxLogStatus("Appearance couldn't be changed.");
+            wxLogWarning("Appearance couldn't be changed.");
             break;
 
         case wxApp::AppearanceResult::Ok:
@@ -592,7 +630,7 @@ bool MyApp::DoSetAppearance(int menuId)
             return true;
 
         case wxApp::AppearanceResult::CannotChange:
-            wxLogStatus("Appearance cannot be changed dynamically.");
+            wxLogWarning("Appearance cannot be changed dynamically.");
             break;
     }
 
@@ -1804,7 +1842,7 @@ void MyCanvas::DrawSystemColours(wxDC& dc)
     }
 
     int lineHeight = textSize.GetHeight();
-    wxCoord x(FromDIP(10));
+    wxCoord x(dc.FromDIP(10));
     wxRect r(textSize.GetWidth() + x, x, dc.FromDIP(100), lineHeight);
 
     dc.DrawText("System colours", x, r.y);
@@ -1872,7 +1910,9 @@ void MyCanvas::DrawSystemColours(wxDC& dc)
         { wxSYS_COLOUR_SCROLLBAR, "wxSYS_COLOUR_SCROLLBAR" },
         { wxSYS_COLOUR_WINDOWFRAME, "wxSYS_COLOUR_WINDOWFRAME" },
         { wxSYS_COLOUR_WINDOWTEXT, "wxSYS_COLOUR_WINDOWTEXT" },
-        { wxSYS_COLOUR_WINDOW, "wxSYS_COLOUR_WINDOW" }
+        { wxSYS_COLOUR_WINDOW, "wxSYS_COLOUR_WINDOW" },
+        { wxSYS_COLOUR_GRIDLINES, "wxSYS_COLOUR_GRIDLINES" },
+        { wxSYS_COLOUR_LISTBOXHIGHLIGHT, "wxSYS_COLOUR_LISTBOXHIGHLIGHT" },
     };
 
     for (int i = 0; i < wxSYS_COLOUR_MAX; i++)
@@ -1893,7 +1933,7 @@ void MyCanvas::DrawDatabaseColours(wxDC& dc)
     }
 
     int lineHeight = textSize.GetHeight();
-    wxCoord x(FromDIP(10));
+    wxCoord x(dc.FromDIP(10));
     wxRect r(textSize.GetWidth() + x, x, dc.FromDIP(100), lineHeight);
 
     wxString title = "wxColourDatabase colours";
@@ -1969,7 +2009,7 @@ void MyCanvas::DrawCursors(wxDC& dc)
     constexpr int stockNamesCount = WXSIZEOF(stockNames);
     m_cursorRects.resize(stockNamesCount);
 
-    wxCoord x(FromDIP(10));
+    wxCoord x(dc.FromDIP(10));
     wxCoord y = x;
 
     dc.SetBackgroundMode(wxTRANSPARENT);
@@ -1978,7 +2018,7 @@ void MyCanvas::DrawCursors(wxDC& dc)
                                  wxSystemSettings::GetMetric(wxSYS_CURSOR_Y, this)),
                 x, y);
 
-    const int w = FromDIP(200);
+    const int w = dc.FromDIP(200);
     const int h = wxSystemSettings::GetMetric(wxSYS_CURSOR_Y, this);
     const int margin = dc.GetCharWidth();
 
@@ -2089,13 +2129,11 @@ void MyCanvas::OnPaint(wxPaintEvent &WXUNUSED(event))
     if ( m_useBuffer )
     {
         wxBufferedPaintDC bpdc(this);
-        PrepareDC(bpdc); // Adjust scrolled contents.
         Draw(bpdc);
     }
     else
     {
         wxPaintDC pdc(this);
-        PrepareDC(pdc); // Adjust scrolled contents.
         Draw(pdc);
     }
 }
@@ -2139,6 +2177,7 @@ void MyCanvas::Draw(wxDC& pdc)
     wxDC &dc = pdc ;
 #endif
 
+    PrepareDC(dc); // Adjust scrolled contents.
     m_owner->PrepareDC(dc);
 
     dc.SetBackgroundMode( m_owner->m_backgroundMode );
@@ -2300,18 +2339,21 @@ void MyCanvas::OnMouseMove(wxMouseEvent &event)
         m_currentpoint = wxPoint( xx , yy ) ;
         wxRect newrect ( m_anchorpoint , m_currentpoint ) ;
 
+        // This is required with wxMSW to allow per-pixel transparency.
+        m_overlay.SetOpacity(-1);
+
         wxOverlayDC dc(m_overlay, this);
         PrepareDC(dc);
 
+        // Note: this must be called on the overlay DC, not wxGCDC.
         dc.Clear();
-#ifdef __WXMAC__
-        dc.SetPen( *wxGREY_PEN );
-        dc.SetBrush( wxColour( 192,192,192,64 ) );
-#else
-        dc.SetPen( wxPen( *wxLIGHT_GREY, 2 ) );
-        dc.SetBrush( *wxTRANSPARENT_BRUSH );
-#endif
-        dc.DrawRectangle( newrect );
+
+        // Use wxGCDC to ensure that brush transparency is taken into account
+        // even under wxMSW where plain wxDC doesn't support it.
+        wxGCDC gdc(dc);
+        gdc.SetPen( *wxGREY_PEN );
+        gdc.SetBrush( wxColour( 192,192,192,64 ) );
+        gdc.DrawRectangle( newrect );
     }
 #else
     wxUnusedVar(event);
@@ -2374,6 +2416,7 @@ void MyCanvas::OnMouseCaptureLost(wxMouseCaptureLostEvent& WXUNUSED(event))
 void MyCanvas::UseGraphicRenderer(wxGraphicsRenderer* renderer)
 {
     m_renderer = renderer;
+    #if wxUSE_STATUSBAR
     if (renderer)
     {
         int major, minor, micro;
@@ -2386,6 +2429,7 @@ void MyCanvas::UseGraphicRenderer(wxGraphicsRenderer* renderer)
     {
         m_owner->SetStatusText(wxEmptyString, 1);
     }
+#endif
 
     Refresh();
 }
@@ -2505,16 +2549,27 @@ wxBEGIN_EVENT_TABLE(MyFrame, wxFrame)
     EVT_MENU      (File_AntiAliasing, MyFrame::OnAntiAliasing)
     EVT_UPDATE_UI (File_AntiAliasing, MyFrame::OnAntiAliasingUpdateUI)
 #endif // wxUSE_GRAPHICS_CONTEXT
+    EVT_MENU      (File_AutoscrollOuter, MyFrame::OnAutoscrollOuter)
+    EVT_UPDATE_UI (File_AutoscrollOuter, MyFrame::OnAutoscrollOuterUpdateUI)
+    EVT_MENU      (File_AutoscrollInner, MyFrame::OnAutoscrollInner)
+    EVT_UPDATE_UI (File_AutoscrollInner, MyFrame::OnAutoscrollInnerUpdateUI)
 
     EVT_MENU      (File_Buffer,   MyFrame::OnBuffer)
     EVT_MENU      (File_Copy,     MyFrame::OnCopy)
+#if wxUSE_FILEDLG
     EVT_MENU      (File_Save,     MyFrame::OnSave)
+#endif
     EVT_MENU      (File_BBox,     MyFrame::OnBoundingBox)
     EVT_UPDATE_UI (File_BBox,     MyFrame::OnBoundingBoxUpdateUI)
 
     EVT_MENU_RANGE(MenuShow_First,   MenuShow_Last,   MyFrame::OnShow)
 
+    EVT_MENU(LogicalOrigin_MoveMouse, MyFrame::OnMoveMouse)
     EVT_MENU_RANGE(MenuOption_First, MenuOption_Last, MyFrame::OnOption)
+
+#if defined(__WXOSX__) && wxOSX_USE_IPHONE
+    EVT_KEY_DOWN(MyFrame::OnKeyDown)
+#endif
 wxEND_EVENT_TABLE()
 
 // frame constructor
@@ -2524,6 +2579,7 @@ MyFrame::MyFrame(const wxString& title)
     // set the frame icon
     SetIcon(wxICON(sample));
 
+#if wxUSE_MENUBAR
     wxMenu *menuScreen = new wxMenu;
     menuScreen->Append(File_ShowDefault, "&Default screen\tF1");
     menuScreen->Append(File_ShowText, "&Text screen\tF2");
@@ -2597,6 +2653,9 @@ MyFrame::MyFrame(const wxString& title)
             ->Check();
 #endif
     menuFile->AppendSeparator();
+    menuFile->AppendCheckItem(File_AutoscrollOuter, "&Outer Scroll Zone", "Autoscroll zone outside window");
+    menuFile->AppendCheckItem(File_AutoscrollInner, "&Inner Scroll Zone", "Autoscroll zone inside window");
+    menuFile->AppendSeparator();
 #if wxUSE_METAFILE && defined(wxMETAFILE_IS_ENH)
     menuFile->Append(File_Copy, "Copy to clipboard");
 #endif
@@ -2633,6 +2692,9 @@ MyFrame::MyFrame(const wxString& title)
     menuLogical->AppendSeparator();
     menuLogical->Append( LogicalOrigin_Set, "Set to (&100, 100)\tShift-Ctrl-1" );
     menuLogical->Append( LogicalOrigin_Restore, "&Restore to normal\tShift-Ctrl-0" );
+    menuLogical->AppendSeparator();
+    menuLogical->Append( LogicalOrigin_MoveMouse,
+                         "Move &mouse to logical (100, 100)\tShift-Ctrl-M");
 
 #if wxUSE_DC_TRANSFORM_MATRIX
     wxMenu *menuTransformMatrix = new wxMenu;
@@ -2674,6 +2736,7 @@ MyFrame::MyFrame(const wxString& title)
 
     // ... and attach this menu bar to the frame
     SetMenuBar(menuBar);
+#endif
 
 #if wxUSE_STATUSBAR
     CreateStatusBar(2);
@@ -2701,8 +2764,9 @@ MyFrame::MyFrame(const wxString& title)
 
     m_canvas = new MyCanvas( this );
     m_canvas->SetScrollbars( 10, 10, 100, 450 );
-
+#ifndef wxOSX_USE_IPHONE
     SetSize(FromDIP(wxSize(800, 700)));
+#endif
     Center(wxBOTH);
 }
 
@@ -2751,6 +2815,7 @@ void MyFrame::OnCopy(wxCommandEvent& WXUNUSED(event))
 #endif
 }
 
+#if wxUSE_FILEDLG
 void MyFrame::OnSave(wxCommandEvent& WXUNUSED(event))
 {
     wxString wildCard = "Bitmap image (*.bmp)|*.bmp;*.BMP";
@@ -2784,13 +2849,16 @@ void MyFrame::OnSave(wxCommandEvent& WXUNUSED(event))
             wxGraphicsRenderer* tempRenderer = m_canvas->GetRenderer();
             m_canvas->UseGraphicRenderer(nullptr);
 #endif
-            wxSVGFileDC svgdc(dlg.GetPath(),
-                              canvasSize.GetWidth(),
-                              canvasSize.GetHeight(),
-                              72,
-                              "Drawing sample");
-            svgdc.SetBitmapHandler(new wxSVGBitmapEmbedHandler());
-            m_canvas->Draw(svgdc);
+            wxSize svgSize;
+            wxSVGFileDC tempSvgDC(svgSize);
+            m_canvas->Draw(tempSvgDC);
+
+            svgSize = wxSize(tempSvgDC.MaxX(), tempSvgDC.MaxY());
+            svgSize.IncBy(15); // account for wxPen width exceeding bounds
+
+            wxSVGFileDC svgDC(svgSize, dlg.GetPath(), "Drawing sample");
+            svgDC.SetBitmapHandler(new wxSVGBitmapEmbedHandler());
+            m_canvas->Draw(svgDC);
 #if wxUSE_GRAPHICS_CONTEXT
             m_canvas->UseGraphicRenderer(tempRenderer);
 #endif
@@ -2852,6 +2920,7 @@ void MyFrame::OnSave(wxCommandEvent& WXUNUSED(event))
         }
     }
 }
+#endif // wxUSE_FILEDLG
 
 void MyFrame::OnShow(wxCommandEvent& event)
 {
@@ -2882,6 +2951,43 @@ void MyFrame::OnShow(wxCommandEvent& event)
 #endif // wxDRAWING_DC_SUPPORTS_ALPHA || wxUSE_GRAPHICS_CONTEXT
     m_canvas->ToShow(show);
 }
+
+void MyFrame::OnMoveMouse(wxCommandEvent& WXUNUSED(event))
+{
+    m_canvas->WarpPointer(100, 100);
+}
+
+#if defined(__WXOSX__) && wxOSX_USE_IPHONE
+void MyFrame::OnKeyDown(wxKeyEvent& event)
+{
+    int currentPage = m_canvas->GetPage();
+
+    switch ( event.GetKeyCode() )
+    {
+        case WXK_LEFT:
+            currentPage--;
+            if ( currentPage < MenuShow_First )
+                currentPage = MenuShow_Last;
+            break;
+        case WXK_RIGHT:
+            currentPage++;
+            if ( currentPage > MenuShow_Last )
+                currentPage = MenuShow_First;
+            break;
+        default:
+            event.Skip();
+            return;
+    }
+    if ( currentPage == File_ShowAlpha || currentPage == File_ShowGraphics )
+    {
+        if ( !m_canvas->HasRenderer() )
+            m_canvas->UseGraphicRenderer(wxGraphicsRenderer::GetDefaultRenderer());
+        // Disable selecting wxDC, if necessary.
+    }
+
+    m_canvas->ToShow(currentPage);
+}
+#endif
 
 void MyFrame::OnOption(wxCommandEvent& event)
 {

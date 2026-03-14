@@ -501,8 +501,10 @@ void wxRibbonAUIArtProvider::DrawTab(wxDC& dc,
                 dc.DrawBitmap(icon, x - offset, tab.rect.y + (tab.rect.height -
                     icon.GetLogicalHeight()) / 2, true);
             }
-            dc.SetClippingRegion(x, tab.rect.y, width, tab.rect.height);
-            dc.DrawText(label, x, y);
+            {
+                wxDCClipper clip(dc, x, tab.rect.y, width, tab.rect.height);
+                dc.DrawText(label, x, y);
+            }
         }
     }
 
@@ -1255,8 +1257,9 @@ void wxRibbonAUIArtProvider::DrawTool(
         dc.DrawBitmap(m_toolbar_drop_bitmap, bg_rect.x + avail_width + 2,
             bg_rect.y + (bg_rect.height / 2) - 2, true);
     }
-    dc.DrawBitmap(bitmap, bg_rect.x + (avail_width - bitmap.GetLogicalWidth()) / 2,
-        bg_rect.y + (bg_rect.height - bitmap.GetLogicalHeight()) / 2, true);
+    if ( bitmap.IsOk() )
+        dc.DrawBitmap(bitmap, bg_rect.x + (avail_width - bitmap.GetLogicalWidth()) / 2,
+            bg_rect.y + (bg_rect.height - bitmap.GetLogicalHeight()) / 2, true);
 }
 
 #endif // wxUSE_RIBBON
