@@ -57,6 +57,7 @@ public:
         wxLOAD_FUNC(WinHttpSetStatusCallback)
         wxLOAD_FUNC(WinHttpSendRequest)
         wxLOAD_FUNC(WinHttpReadData)
+        wxLOAD_FUNC(WinHttpQueryDataAvailable)
         wxLOAD_FUNC(WinHttpQueryAuthSchemes)
         wxLOAD_FUNC(WinHttpSetCredentials)
         wxLOAD_FUNC(WinHttpOpen)
@@ -94,6 +95,8 @@ public:
     static WinHttpSendRequest_t WinHttpSendRequest;
     typedef BOOL(WINAPI* WinHttpReadData_t)(HINTERNET, LPVOID, DWORD, LPDWORD);
     static WinHttpReadData_t WinHttpReadData;
+    typedef BOOL(WINAPI* WinHttpQueryDataAvailable_t)(HINTERNET, LPDWORD);
+    static WinHttpQueryDataAvailable_t WinHttpQueryDataAvailable;
     typedef BOOL(WINAPI* WinHttpQueryAuthSchemes_t)(HINTERNET, LPDWORD, LPDWORD, LPDWORD);
     static WinHttpQueryAuthSchemes_t WinHttpQueryAuthSchemes;
     typedef BOOL(WINAPI* WinHttpSetCredentials_t)(HINTERNET, DWORD, DWORD, LPCWSTR, LPCWSTR, LPVOID);
@@ -121,6 +124,7 @@ wxWinHTTP::WinHttpOpenRequest_t wxWinHTTP::WinHttpOpenRequest;
 wxWinHTTP::WinHttpSetStatusCallback_t wxWinHTTP::WinHttpSetStatusCallback;
 wxWinHTTP::WinHttpSendRequest_t wxWinHTTP::WinHttpSendRequest;
 wxWinHTTP::WinHttpReadData_t wxWinHTTP::WinHttpReadData;
+wxWinHTTP::WinHttpQueryDataAvailable_t wxWinHTTP::WinHttpQueryDataAvailable;
 wxWinHTTP::WinHttpQueryAuthSchemes_t wxWinHTTP::WinHttpQueryAuthSchemes;
 wxWinHTTP::WinHttpSetCredentials_t wxWinHTTP::WinHttpSetCredentials;
 wxWinHTTP::WinHttpOpen_t wxWinHTTP::WinHttpOpen;
@@ -370,6 +374,12 @@ wxWebRequestWinHTTP::HandleCallback(DWORD dwInternetStatus,
         case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
             // If there is no data to write, this will call CreateResponse().
             WriteData();
+            break;
+
+        case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE:
+            if ( !m_response->ReadAvailableData(
+                    *reinterpret_cast<LPDWORD>(lpvStatusInformation)) )
+                SetFailedWithLastError("Reading data");
             break;
 
         case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
@@ -864,6 +874,7 @@ void wxWebRequestWinHTTP::Start()
            (
                 m_request,
                 wxRequestStatusCallback,
+                WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE |
                 WINHTTP_CALLBACK_FLAG_READ_COMPLETE |
                 WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE |
                 WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE |
@@ -1076,9 +1087,38 @@ wxString wxWebResponseWinHTTP::GetStatusText() const
     return wxWinHTTPQueryHeaderString(m_requestHandle, WINHTTP_QUERY_STATUS_TEXT);
 }
 
+bool wxWebResponseWinHTTP::ReadAvailableData(DWORD size)
+{
+    // Size is 0 at the end of the response, but we still need to call
+    // WinHttpReadData() to get the final WINHTTP_CALLBACK_STATUS_READ_COMPLETE.
+    if ( !size || size > wxWEBREQUEST_BUFFER_SIZE )
+        size = wxWEBREQUEST_BUFFER_SIZE;
+
+    return wxWinHTTP::WinHttpReadData
+           (
+                m_requestHandle,
+                GetDataBuffer(size),
+                size,
+                nullptr     // [out] bytes read, must be null in async mode
+           ) != FALSE;
+}
+
 bool wxWebResponseWinHTTP::ReadData(DWORD* bytesRead)
 {
     wxLogTrace(wxTRACE_WEBREQUEST, "Request %p: reading data", &m_request);
+
+    // WinHttpReadData() only completes when the entire buffer is filled or the
+    // response ends, but wxEVT_WEBREQUEST_DATA must be sent as soon as any data
+    // is received, so wait until some is available and read just that then.
+    if ( m_request.IsAsync() &&
+            m_request.GetStorage() == wxWebRequest::Storage_None )
+    {
+        return wxWinHTTP::WinHttpQueryDataAvailable
+               (
+                    m_requestHandle,
+                    nullptr     // [out] size, must be null in async mode
+               ) != FALSE;
+    }
 
     void* const data = GetDataBuffer(wxWEBREQUEST_BUFFER_SIZE);
     if ( !wxWinHTTP::WinHttpReadData

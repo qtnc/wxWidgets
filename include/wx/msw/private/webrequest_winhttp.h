@@ -39,6 +39,9 @@ public:
 
     bool ReadData(DWORD* bytesRead = nullptr);
 
+    // Read the data reported as available by WinHTTP, in async mode only.
+    bool ReadAvailableData(DWORD size);
+
 private:
     HINTERNET m_requestHandle;
     wxFileOffset m_contentLength;
