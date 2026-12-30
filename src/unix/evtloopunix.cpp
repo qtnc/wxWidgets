@@ -62,7 +62,7 @@ wxConsoleEventLoop::wxConsoleEventLoop()
     m_wakeupSource = nullptr;
 
     // Create the pipe.
-    std::unique_ptr<wxWakeUpPipeMT> wakeupPipe(new wxWakeUpPipeMT);
+    std::unique_ptr<wxWakeUpPipe> wakeupPipe(new wxWakeUpPipe);
     const int pipeFD = wakeupPipe->GetReadFd();
     if ( pipeFD == wxPipe::INVALID_FD )
         return;
@@ -202,11 +202,7 @@ int wxConsoleEventLoop::DispatchTimeout(unsigned long timeout)
 
 void wxConsoleEventLoop::WakeUp()
 {
-#if wxUSE_THREADS
     m_wakeupPipe->WakeUp();
-#else
-    m_wakeupPipe->WakeUpNoLock();
-#endif
 }
 
 void wxConsoleEventLoop::OnNextIteration()
@@ -222,7 +218,11 @@ void wxConsoleEventLoop::DoYieldFor(long eventsToProcess)
 
 wxEventLoopBase *wxConsoleAppTraits::CreateEventLoop()
 {
-    return new wxEventLoop();
+    // Use wxConsoleEventLoop explicitly and not wxEventLoop because the
+    // latter is defined as wxGUIEventLoop when this file is compiled as part
+    // of a monolithic library (which is always built with wxUSE_GUI==1) and
+    // using a GUI event loop in console applications doesn't work, see #24909.
+    return new wxConsoleEventLoop();
 }
 
 #endif // wxUSE_CONSOLE_EVENTLOOP

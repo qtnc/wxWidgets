@@ -20,16 +20,20 @@
 #include "wx/dynlib.h"
 #include "wx/scopeguard.h"
 #include "wx/tokenzr.h"
+#include "wx/weakref.h"
 
 #include "wx/msw/missing.h"
 #include "wx/msw/private.h"
-#include "wx/msw/private/webview_ie.h"
+#include "wx/msw/private/cotaskmemptr.h"
 #include "wx/private/jsscriptwrapper.h"
 #include "wx/private/webview.h"
 
 #include <initguid.h>
+#include <downloadmgr.h>
 #include <exdispid.h>
 #include <mshtml.h>
+
+#include "wx/msw/private/webview_ie.h"
 
 /* These GUID definitions are our own implementation to support interfaces
  * normally in urlmon.h. See include/wx/msw/webview_ie.h
@@ -1622,6 +1626,12 @@ VirtualProtocol::VirtualProtocol(wxSharedPtr<wxWebViewHandler> handler)
     m_handler = handler;
 }
 
+VirtualProtocol::~VirtualProtocol()
+{
+    wxDELETE(m_file);
+}
+
+COM_DECLSPEC_NOTHROW
 STDMETHODIMP VirtualProtocol::QueryInterface(REFIID riid, void **ppv)
 {
     wxLogQueryInterface(wxT("VirtualProtocol"), riid);
@@ -1660,12 +1670,14 @@ STDMETHODIMP VirtualProtocol::QueryInterface(REFIID riid, void **ppv)
     return (HRESULT) E_NOINTERFACE;
 }
 
+COM_DECLSPEC_NOTHROW
 STDMETHODIMP_(ULONG) VirtualProtocol::AddRef()
 {
     wxLogAddRef(wxT("VirtualProtocol"), m_cRef);
     return ++m_cRef;
 }
 
+COM_DECLSPEC_NOTHROW
 STDMETHODIMP_(ULONG) VirtualProtocol::Release()
 {
     wxLogRelease(wxT("VirtualProtocol"), m_cRef);
@@ -1707,7 +1719,7 @@ HRESULT STDMETHODCALLTYPE VirtualProtocol::Start(LPCWSTR szUrl, wxIInternetProto
 
 HRESULT STDMETHODCALLTYPE VirtualProtocol::Read(void *pv, ULONG cb, ULONG *pcbRead)
 {
-    //If the file is null we return false to indicte it is finished
+    //If the file is null we return false to indicate it is finished
     if(!m_file)
         return S_FALSE;
 
@@ -1779,9 +1791,9 @@ HRESULT STDMETHODCALLTYPE VirtualProtocol::ParseUrl(
             case wxPARSE_SECURITY_URL:
             case wxPARSE_SECURITY_DOMAIN:
             {
-                if ( cchResult < secLen )
+                if ( cchResult <= secLen )
                     return S_FALSE;
-                wcscpy(pwzResult, m_handler->GetSecurityURL().wc_str());
+                wxStrlcpy(pwzResult, m_handler->GetSecurityURL().wc_str(), cchResult);
                 *pcchResult = secLen;
                 return S_OK;
             }
@@ -1846,11 +1858,87 @@ STDMETHODIMP ClassFactory::LockServer(BOOL fLock)
     return S_OK;
 }
 
-wxIEContainer::wxIEContainer(wxWindow *parent, REFIID iid, IUnknown *pUnk,
-                             DocHostUIHandler* uiHandler) :
-    wxActiveXContainer(parent,iid,pUnk)
+namespace
 {
-    m_uiHandler = uiHandler;
+
+class DownloadManager : public IServiceProvider, public IDownloadManager
+{
+public:
+    explicit DownloadManager(wxWebView* browser) : m_browser(browser) {}
+    virtual ~DownloadManager() = default;
+
+    STDMETHODIMP QueryInterface(REFIID iid, void** ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+
+        if (iid == IID_IUnknown || iid == IID_IServiceProvider)
+            *ppv = static_cast<IServiceProvider*>(this);
+        else if (iid == IID_IDownloadManager)
+            *ppv = static_cast<IDownloadManager*>(this);
+        else
+        {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+
+        AddRef();
+        return S_OK;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_refCount); }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const ULONG count = InterlockedDecrement(&m_refCount);
+        if (!count)
+            delete this;
+        return count;
+    }
+
+    STDMETHODIMP QueryService(REFGUID service, REFIID iid, void** ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+
+        if (service == IID_IDownloadManager)
+            return QueryInterface(iid, ppv);
+
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP Download(IMoniker* moniker, IBindCtx* bindCtx, DWORD, LONG,
+                          BINDINFO*, LPCOLESTR, LPCOLESTR redirect, UINT) override
+    {
+        if (!m_browser || m_browser->IsBeingDeleted())
+            return S_OK;
+
+        wxString url(redirect);
+        if (url.empty() && moniker)
+        {
+            wxCoTaskMemPtr<wchar_t> name;
+            if (SUCCEEDED(moniker->GetDisplayName(bindCtx, nullptr, &name)))
+                url = wxString(name);
+        }
+
+        // S_OK tells IE that we took care of the download ourselves,
+        // effectively blocking it. E_NOTIMPL leaves the download to IE.
+        return wxWebViewShouldDownload(*m_browser, url) ? E_NOTIMPL : S_OK;
+    }
+
+private:
+    LONG m_refCount = 0;
+    wxWeakRef<wxWebView> m_browser;
+};
+
+} // anonymous namespace
+
+wxIEContainer::wxIEContainer(wxWebView *parent, REFIID iid, IUnknown *pUnk,
+                             DocHostUIHandler* uiHandler) :
+    wxActiveXContainer(parent,iid,pUnk),
+    m_uiHandler(uiHandler),
+    m_downloadService(new DownloadManager(parent))
+{
 }
 
 wxIEContainer::~wxIEContainer()
@@ -1864,6 +1952,12 @@ bool wxIEContainer::QueryClientSiteInterface(REFIID iid, void **_interface,
     {
         *_interface = (IUnknown *) (wxIDocHostUIHandler *) m_uiHandler;
         desc = "IDocHostUIHandler";
+        return true;
+    }
+    if (iid == IID_IServiceProvider)
+    {
+        *_interface = m_downloadService.get();
+        desc = "IServiceProvider";
         return true;
     }
     return false;

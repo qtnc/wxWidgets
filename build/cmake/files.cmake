@@ -653,6 +653,8 @@ set(BASE_CMN_HDR
     wx/localedefs.h
     wx/uilocale.h
     wx/fs_data.h
+    wx/stdformat.h
+    wx/extradata.h
 )
 
 set(NET_UNIX_SRC
@@ -824,6 +826,7 @@ set(GUI_CMN_SRC
     src/common/statlinecmn.cpp
     src/common/stattextcmn.cpp
     src/common/stockitem.cpp
+    src/common/svggc.cpp
     src/common/tbarbase.cpp
     src/common/textcmn.cpp
     src/common/textentrycmn.cpp
@@ -1025,6 +1028,7 @@ set(GUI_CMN_HDR
     wx/statbox.h
     wx/stattext.h
     wx/statusbr.h
+    wx/svggc.h
     wx/systhemectrl.h
     wx/taskbarbutton.h
     wx/testing.h
@@ -1639,6 +1643,7 @@ set(MSW_LOWLEVEL_SRC
     src/msw/appprogress.cpp
     src/msw/taskbarbutton.cpp
     src/msw/power.cpp
+    src/msw/taskdlg.cpp
 )
 
 set(MSW_LOWLEVEL_HDR
@@ -2127,6 +2132,7 @@ set(OSX_SHARED_HDR
     wx/osx/appprogress.h
     wx/generic/icon.h
     wx/generic/imaglist.h
+    wx/osx/hyperlink.h
 )
 
 set(OSX_COCOA_SRC
@@ -2187,6 +2193,7 @@ set(OSX_COCOA_SRC
     src/osx/core/display.cpp
     src/osx/cocoa/renderer.mm
     src/osx/cocoa/power.mm
+    src/osx/cocoa/hyperlink.mm
 )
 
 set(OSX_COCOA_HDR
@@ -2799,6 +2806,8 @@ set(RIBBON_SRC
     src/ribbon/art_msw.cpp
     src/ribbon/art_aui.cpp
     src/ribbon/art_msw_flat.cpp
+    src/ribbon/backstage.cpp
+    src/ribbon/backstagecontrols.cpp
     src/ribbon/bar.cpp
     src/ribbon/buttonbar.cpp
     src/ribbon/control.cpp
@@ -2812,12 +2821,15 @@ set(RIBBON_SRC
 set(RIBBON_HDR
     wx/ribbon/art.h
     wx/ribbon/art_internal.h
+    wx/ribbon/backstage.h
+    wx/ribbon/backstagecontrols.h
     wx/ribbon/bar.h
     wx/ribbon/buttonbar.h
     wx/ribbon/control.h
     wx/ribbon/gallery.h
     wx/ribbon/page.h
     wx/ribbon/panel.h
+    wx/ribbon/private/backstage.h
     wx/ribbon/toolbar.h
     wx/xrc/xh_ribbon.h
 )

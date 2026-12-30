@@ -43,6 +43,7 @@
 
 #include "wx/thread.h"
 
+#include "wx/private/extradata.h"
 #include "wx/private/safecall.h"
 
 #if wxUSE_BASE
@@ -71,6 +72,7 @@
     wxIMPLEMENT_DYNAMIC_CLASS(wxScrollWinEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxMouseEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxKeyEvent, wxEvent);
+    wxIMPLEMENT_DYNAMIC_CLASS(wxAcceleratorKeyEvent, wxKeyEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxSizeEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxPaintEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxNcPaintEvent, wxEvent);
@@ -105,6 +107,7 @@
     wxIMPLEMENT_DYNAMIC_CLASS(wxMouseCaptureLostEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxClipboardTextEvent, wxCommandEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxMultiTouchEvent, wxEvent);
+    wxIMPLEMENT_DYNAMIC_CLASS(wxStylusEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxGestureEvent, wxEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxPanGestureEvent, wxGestureEvent);
     wxIMPLEMENT_DYNAMIC_CLASS(wxZoomGestureEvent, wxGestureEvent);
@@ -203,6 +206,7 @@ wxDEFINE_EVENT( wxEVT_CHAR_HOOK, wxKeyEvent );
 wxDEFINE_EVENT( wxEVT_NAVIGATION_KEY, wxNavigationKeyEvent );
 wxDEFINE_EVENT( wxEVT_KEY_DOWN, wxKeyEvent );
 wxDEFINE_EVENT( wxEVT_KEY_UP, wxKeyEvent );
+wxDEFINE_EVENT( wxEVT_ACCELERATOR_KEY, wxAcceleratorKeyEvent );
 #if wxUSE_HOTKEY
 wxDEFINE_EVENT( wxEVT_HOTKEY, wxKeyEvent );
 #endif
@@ -251,6 +255,11 @@ wxDEFINE_EVENT( wxEVT_TOUCH_BEGIN, wxMultiTouchEvent );
 wxDEFINE_EVENT( wxEVT_TOUCH_MOVE, wxMultiTouchEvent );
 wxDEFINE_EVENT( wxEVT_TOUCH_END, wxMultiTouchEvent );
 wxDEFINE_EVENT( wxEVT_TOUCH_CANCEL, wxMultiTouchEvent );
+
+// wxTablet events
+wxDEFINE_EVENT(wxEVT_STYLUS_DOWN, wxStylusEvent);
+wxDEFINE_EVENT(wxEVT_STYLUS_UP, wxStylusEvent);
+wxDEFINE_EVENT(wxEVT_STYLUS_UPDATE, wxStylusEvent);
 
 // Gesture events
 wxDEFINE_EVENT( wxEVT_GESTURE_PAN, wxPanGestureEvent );
@@ -351,6 +360,44 @@ wxEventFunctor::~wxEventFunctor()
 }
 
 // ----------------------------------------------------------------------------
+// wxWithExtraData
+// ----------------------------------------------------------------------------
+
+wxWithExtraData::wxWithExtraData(const wxWithExtraData& other)
+    : m_extraData(other.m_extraData ? new wxExtraDataStorage(*other.m_extraData)
+                                    : nullptr)
+{
+}
+
+wxWithExtraData& wxWithExtraData::operator=(const wxWithExtraData& other)
+{
+    if ( &other != this )
+    {
+        wxExtraDataStorage* const
+            extraData = other.m_extraData ? new wxExtraDataStorage(*other.m_extraData)
+                                          : nullptr;
+
+        delete m_extraData;
+        m_extraData = extraData;
+    }
+
+    return *this;
+}
+
+wxWithExtraData::~wxWithExtraData()
+{
+    delete m_extraData;
+}
+
+wxExtraDataStorage& wxWithExtraData::WXGetExtraDataStorage()
+{
+    if ( !m_extraData )
+        m_extraData = new wxExtraDataStorage();
+
+    return *m_extraData;
+}
+
+// ----------------------------------------------------------------------------
 // wxEvent
 // ----------------------------------------------------------------------------
 
@@ -380,6 +427,7 @@ wxEvent::wxEvent(int theId, wxEventType commandType)
 
 wxEvent::wxEvent(const wxEvent& src)
     : wxObject(src)
+    , wxWithExtraData(src)
     , m_eventObject(src.m_eventObject)
     , m_eventType(src.m_eventType)
     , m_timeStamp(src.m_timeStamp)
@@ -398,6 +446,8 @@ wxEvent::wxEvent(const wxEvent& src)
 wxEvent& wxEvent::operator=(const wxEvent& src)
 {
     wxObject::operator=(src);
+
+    wxWithExtraData::operator=(src);
 
     m_eventObject = src.m_eventObject;
     m_eventType = src.m_eventType;
@@ -768,13 +818,8 @@ wxPoint wxMouseEvent::GetLogicalPosition(const wxReadOnlyDC& dc) const
 // ----------------------------------------------------------------------------
 
 wxKeyEvent::wxKeyEvent(wxEventType type)
-    : m_uniChar(WXK_NONE)
 {
     m_eventType = type;
-    m_keyCode = WXK_NONE;
-
-    m_x =
-    m_y = wxDefaultCoord;
 
     InitPropagation();
 }
@@ -963,23 +1008,6 @@ wxChildFocusEvent::wxChildFocusEvent(wxWindow *win)
                  : wxCommandEvent(wxEVT_CHILD_FOCUS)
 {
     SetEventObject(win);
-}
-
-// ----------------------------------------------------------------------------
-// wxHelpEvent
-// ----------------------------------------------------------------------------
-
-/* static */
-wxHelpEvent::Origin wxHelpEvent::GuessOrigin(Origin origin)
-{
-    if ( origin == Origin_Unknown )
-    {
-        // assume that the event comes from the help button if it's not from
-        // keyboard and that pressing F1 always results in the help event
-        origin = wxGetKeyState(WXK_F1) ? Origin_Keyboard : Origin_HelpButton;
-    }
-
-    return origin;
 }
 
 // ----------------------------------------------------------------------------
@@ -2072,6 +2100,8 @@ wxWindow* wxFindFocusDescendant(wxWindow* ancestor)
 // wxEventBlocker
 // ----------------------------------------------------------------------------
 
+wxIMPLEMENT_CLASS(wxEventBlocker, wxEvtHandler);
+
 wxEventBlocker::wxEventBlocker(wxWindow *win, wxEventType type)
 {
     wxCHECK_RET(win, wxT("Null window given to wxEventBlocker"));
@@ -2092,9 +2122,9 @@ wxEventBlocker::~wxEventBlocker()
 bool wxEventBlocker::ProcessEvent(wxEvent& event)
 {
     // should this event be blocked?
-    for ( size_t i = 0; i < m_eventsToBlock.size(); i++ )
+    for ( const auto& evt : m_eventsToBlock )
     {
-        wxEventType t = (wxEventType)m_eventsToBlock[i];
+        wxEventType t = (wxEventType)evt;
         if ( t == wxEVT_ANY || t == event.GetEventType() )
             return true;   // yes, it should: mark this event as processed
     }

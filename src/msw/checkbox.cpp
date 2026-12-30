@@ -31,6 +31,7 @@
 #include "wx/renderer.h"
 #include "wx/msw/uxtheme.h"
 #include "wx/msw/private/button.h"
+#include "wx/msw/private/darkmode.h"
 #include "wx/private/window.h"
 #include "wx/msw/missing.h"
 
@@ -91,16 +92,12 @@ WXDWORD wxCheckBox::MSWGetStyle(long style, WXDWORD *exstyle) const
     return msStyle;
 }
 
-bool wxCheckBox::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+void wxCheckBox::MSWSetDarkOrLightMode()
 {
-    // Just as radio buttons, check boxes have some dark theme support, but we
-    // still need to change their foreground manually to make it readable in
-    // dark mode.
-    wxCheckBoxBase::MSWGetDarkModeSupport(support);
+    wxCheckBoxBase::MSWSetDarkOrLightMode();
 
-    support.setForeground = true;
-
-    return true;
+    // Use owner-draw mode if needed for dark mode or custom text colour
+    MSWMakeOwnerDrawn(wxMSWDarkMode::IsActive() || m_hasFgCol);
 }
 
 // ----------------------------------------------------------------------------
@@ -196,10 +193,7 @@ void wxCheckBox::DoSet3StateValue(wxCheckBoxState state)
         return;
 
     m_state = state;
-    if ( !IsOwnerDrawn() )
-        ::SendMessage(GetHwnd(), BM_SETCHECK, (WPARAM) state, 0);
-    else // owner drawn buttons don't react to this message
-        Refresh();
+    MSWSetCheck(state);
 }
 
 wxCheckBoxState wxCheckBox::DoGet3StateValue() const
@@ -253,7 +247,8 @@ int wxCheckBox::MSWGetButtonStyle() const
 void wxCheckBox::MSWOnButtonResetOwnerDrawn()
 {
     // ensure that controls state is consistent with internal state
-    DoSet3StateValue(m_state);
+    ::SendMessage(m_hWnd, BM_SETCHECK, (WPARAM)m_state, 0);
+    Refresh();
 }
 
 int wxCheckBox::MSWGetButtonCheckedFlag() const

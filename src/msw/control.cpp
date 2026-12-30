@@ -42,6 +42,10 @@
 #include "wx/msw/private/darkmode.h"
 #include "wx/msw/private/winstyle.h"
 
+#if wxUSE_ACCESSIBILITY
+    #include "wx/access.h"
+#endif // wxUSE_ACCESSIBILITY
+
 // ----------------------------------------------------------------------------
 // wxWin macros
 // ----------------------------------------------------------------------------
@@ -130,21 +134,8 @@ bool wxControl::MSWCreateControl(const wxChar *classname,
         return false;
     }
 
-    MSWDarkModeSupport support;
-    if ( wxMSWDarkMode::IsActive() && MSWGetDarkModeSupport(support) )
-    {
-        wxMSWDarkMode::AllowForWindow(m_hWnd, support.themeName, support.themeId);
-
-        if ( support.setForeground )
-            SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT));
-
-        if ( const int msgTT = MSWGetToolTipMessage() )
-        {
-            const HWND hwndTT = (HWND)::SendMessage(GetHwnd(), msgTT, 0, 0);
-            if ( ::IsWindow(hwndTT) )
-                wxMSWDarkMode::AllowForWindow(hwndTT);
-        }
-    }
+    if ( wxMSWDarkMode::IsActive() )
+        MSWSetDarkOrLightMode();
 
     // saving the label in m_labelOrig to return it verbatim
     // later in GetLabel()
@@ -192,14 +183,16 @@ bool wxControl::MSWCreateControl(const wxChar *classname,
     return true;
 }
 
-bool wxControl::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+void wxControl::MSWSetDarkOrLightMode()
 {
-    // This theme works for a few controls (buttons, texts, comboboxes) and
-    // doesn't seem to do any harm for those that don't support it, so use it
-    // by default.
-    support.themeName = L"Explorer";
+    wxControlBase::MSWSetDarkOrLightMode();
 
-    return true;
+    if ( const int msgTT = MSWGetToolTipMessage() )
+    {
+        const HWND hwndTT = (HWND)::SendMessage(GetHwnd(), msgTT, 0, 0);
+        if ( ::IsWindow(hwndTT) )
+            wxMSWDarkMode::AllowForWindow(hwndTT);
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -224,11 +217,6 @@ wxSize wxControl::DoGetBestSize() const
        return wxControlBase::DoGetBestSize();
 
     return FromDIP(wxSize(DEFAULT_ITEM_WIDTH, DEFAULT_ITEM_HEIGHT));
-}
-
-wxBorder wxControl::GetDefaultBorder() const
-{
-    return wxControlBase::GetDefaultBorder();
 }
 
 /* static */ wxVisualAttributes
@@ -376,7 +364,7 @@ WXHBRUSH wxControl::DoMSWControlColor(WXHDC pDC, wxColour colBg, WXHWND hWnd)
     // finally also set the background colour for text drawing: without this,
     // the text in an edit control is drawn using the default background even
     // if we return a valid brush
-    if ( colBg.IsOk() || m_hasBgCol )
+    if ( colBg.IsOk() || m_backgroundColour.IsOk() )
     {
         if ( !colBg.IsOk() )
             colBg = GetBackgroundColour();
@@ -431,6 +419,27 @@ bool wxMSWOwnerDrawnButtonBase::MSWIsOwnerDrawn() const
 {
     return
         (::GetWindowLong(GetHwndOf(m_win), GWL_STYLE) & BS_OWNERDRAW) == BS_OWNERDRAW;
+}
+
+void wxMSWOwnerDrawnButtonBase::MSWSetCheck(int state)
+{
+    if ( !MSWIsOwnerDrawn() )
+    {
+        ::SendMessage(GetHwndOf(m_win), BM_SETCHECK, state, 0);
+        return;
+    }
+
+    // Owner drawn buttons don't react to BM_SETCHECK, so we need to redraw
+    // them ourselves to show the new state.
+    m_win->Refresh();
+
+#if wxUSE_ACCESSIBILITY
+    // Native buttons also notify the accessibility clients, such as screen
+    // readers, about the state change when they get BM_SETCHECK, so we need
+    // to do it ourselves too.
+    wxAccessible::NotifyEvent(wxACC_EVENT_OBJECT_STATECHANGE, m_win,
+                              wxOBJID_CLIENT, wxACC_SELF);
+#endif // wxUSE_ACCESSIBILITY
 }
 
 void wxMSWOwnerDrawnButtonBase::MSWMakeOwnerDrawn(bool ownerDrawn)
@@ -615,11 +624,19 @@ bool wxMSWOwnerDrawnButtonBase::MSWDrawButton(WXDRAWITEMSTRUCT *item)
     {
         RECT oldLabelRect = rectLabel; // needed if right aligned
 
-        if ( !::DrawText(hdc, label.t_str(), label.length(), &rectLabel,
+        // If the label is empty, use a space character to avoid a focus
+        // rectangle size 0x0.
+        auto s = label.empty() ? wxString(" ") : label;
+        if ( !::DrawText(hdc, s.t_str(), s.length(), &rectLabel,
                          fmt | DT_CALCRECT) )
         {
             wxLogLastError(wxT("DrawText(DT_CALCRECT)"));
         }
+
+        // For empty label, mimic the native control by extending to the
+        // client width.
+        if ( label.empty() )
+            rectLabel.right = dis->rcItem.right - 1;
 
         if ( isRightAligned )
         {

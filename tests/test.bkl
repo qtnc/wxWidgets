@@ -34,6 +34,7 @@
 
     <exe id="test" template="wx_sample_console,wx_test"
                    template_append="wx_append_base">
+        <define>TEST_HAS_IPC_SERVER</define>
         <sources>
             test.cpp
             any/anytest.cpp
@@ -79,8 +80,10 @@
             misc/pathlist.cpp
             misc/typeinfotest.cpp
             net/ipc.cpp
+            net/ipc_test_server.cpp
             net/socket.cpp
             net/webrequest.cpp
+            net/webrequest_local.cpp
             regex/regextest.cpp
             regex/wxregextest.cpp
             scopeguard/scopeguardtest.cpp
@@ -95,6 +98,7 @@
             strings/crt.cpp
             strings/vsnprintf.cpp
             strings/hexconv.cpp
+            strings/utf8literals.cpp
             streams/datastreamtest.cpp
             streams/ffilestream.cpp
             streams/fileback.cpp
@@ -127,48 +131,6 @@
         <wx-lib>base</wx-lib>
     </exe>
 
-    <!--
-      This test program is targeted to "headless GUI" tests, tests which are
-      typically tied to the "core" component but that should run nicely in a
-      console only program. This program should be executable from a console
-      only Unix session (such as telnet or ssh) although it uses graphics
-      contexts, so if you modify this project, please check that it can still
-      be ran in such configuration and doesn't require an X server connection.
-      -->
-    <exe id="test_drawing" template="wx_sample_console,wx_test"
-                           template_append="wx_append"
-         cond="USE_GUI=='1'">
-        <sources>
-            test.cpp
-            drawing/drawing.cpp
-            drawing/plugindriver.cpp
-            drawing/basictest.cpp
-            drawing/fonttest.cpp
-        </sources>
-        <wx-lib>core</wx-lib>
-        <wx-lib>net</wx-lib>
-        <wx-lib>base</wx-lib>
-    </exe>
-
-    <!--
-      This is a sample plugin, it simply uses a wxImage based
-      wxGraphicsContext. It should render the same as the built-in test. Use
-      the WX_TEST_SUITE_GC_DRAWING_PLUGINS variable to specify the location of
-      the produced DLL/so to get it loaded and tested. To make your own plugin,
-      you can copy this sample and link toward your own implementation of
-      wxGraphicsContext interface, building the appropriate DrawingTestGCFactory
-      -->
-    <module id="test_drawingplugin" template="wx"
-                                    template_append="wx_append"
-            cond="USE_GUI=='1' and SHARED=='1'">
-        <define>$(DLLFLAG)</define>
-        <sources>
-            drawing/pluginsample.cpp
-        </sources>
-        <wx-lib>core</wx-lib>
-        <wx-lib>base</wx-lib>
-    </module>
-
     <template id="stc_append">
         <if cond="OUT_OF_TREE_MAKEFILES=='0'">
             <sys-lib>$(LIB_SCINTILLA)</sys-lib>
@@ -185,10 +147,14 @@
         <!-- link against GUI libraries, but be a console app: -->
         <app-type>console</app-type>
 
+        <!-- needed by the duplicated net/ipc.cpp test below -->
+        <define>TEST_HAS_IPC_SERVER</define>
+
         <sources>
             asserthelper.cpp
             test.cpp
             testableframe.cpp
+            docview/updateallviews.cpp
             geometry/rect.cpp
             geometry/size.cpp
             geometry/point.cpp
@@ -202,10 +168,13 @@
             graphics/boundingbox.cpp
             graphics/clipper.cpp
             graphics/clippingbox.cpp
+            graphics/svgattributes.cpp
+            graphics/svgfiledc.cpp
             graphics/coords.cpp
             graphics/graphbitmap.cpp
             graphics/graphmatrix.cpp
             graphics/graphpath.cpp
+            graphics/iconbundle.cpp
             graphics/imagelist.cpp
             <!--
                 Duplicate this file here to compile a GUI test in it too.
@@ -223,6 +192,7 @@
             controls/comboboxtest.cpp
             controls/dataviewctrltest.cpp
             controls/datepickerctrltest.cpp
+            controls/dirctrltest.cpp
             controls/frametest.cpp
             controls/gaugetest.cpp
             controls/gridtest.cpp
@@ -282,6 +252,7 @@
             image/image.cpp
             image/imagwebp.cpp
             image/rawbmp.cpp
+            html/helpdata.cpp
             html/htmlparser.cpp
             html/htmlwindow.cpp
             html/htmprint.cpp
@@ -290,15 +261,19 @@
             misc/guifuncs.cpp
             misc/selstoretest.cpp
             misc/garbage.cpp
+            misc/oleautomationobject.cpp
             misc/safearrayconverttest.cpp
             misc/settings.cpp
             misc/textwrap.cpp
             <!--
-                This one is intentionally duplicated here (it is also part of
-                non-GUI test) as sockets behave differently in console and GUI
-                applications.
+                These are intentionally duplicated here (they are also part of
+                the non-GUI test) as sockets, IPC and web requests behave
+                differently in console and GUI applications.
              -->
             net/socket.cpp
+            net/ipc.cpp
+            net/ipc_test_server.cpp
+            net/webrequest_local.cpp
             persistence/tlw.cpp
             persistence/dataview.cpp
             rowheightcache/rowheightcachetest.cpp
@@ -347,6 +322,7 @@
             test.cpp
             allheaders.cpp
             testableframe.cpp
+            allheaders_utf8.cpp
         </sources>
         <!--
             Can't use <wx-lib> here as it doesn't work with conditionally

@@ -22,6 +22,7 @@
 #include "wx/stdpaths.h"
 #include "wx/scopeguard.h"
 #include "wx/sckipc.h"
+#include "wx/thread.h"
 
 #include "wx/private/localeset.h"
 
@@ -35,6 +36,9 @@
 #ifdef __UNIX__
     #include <unistd.h>
 #endif // __UNIX__
+
+#include <memory>
+#include <vector>
 
 #include "testfile.h"
 
@@ -550,6 +554,117 @@ TEST_CASE("wxFileName::Strip", "[filename]")
     CHECK( wxFileName::StripExtension("good.wav.wav") == "good.wav" );
 }
 
+TEST_CASE("wxFileName::IsReservedName", "[filename]")
+{
+    CHECK( wxFileName::IsReservedName("CON", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("nul", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("Aux.txt", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("prn.tar.gz", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("com1", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("LPT9.log", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("COM0", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName(wxString::FromUTF8("COM\xc2\xb9"),
+                                      wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("nul ", wxPATH_DOS) );
+    CHECK( wxFileName::IsReservedName("con .txt", wxPATH_DOS) );
+
+    CHECK( !wxFileName::IsReservedName("", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName("console", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName("nullptr.h", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName("com", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName("com10", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName("lptx", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName(".nul", wxPATH_DOS) );
+    CHECK( !wxFileName::IsReservedName("_nul", wxPATH_DOS) );
+
+    // There are no reserved names in the other formats.
+    CHECK( !wxFileName::IsReservedName("nul", wxPATH_UNIX) );
+    CHECK( !wxFileName::IsReservedName("com1", wxPATH_MAC) );
+}
+
+TEST_CASE("wxFileName::MakeValidName", "[filename]")
+{
+    SECTION("DOS")
+    {
+        const wxPathFormat f = wxPATH_DOS;
+
+        CHECK( wxFileName::MakeValidName("file.txt", f) == "file.txt" );
+        CHECK( wxFileName::MakeValidName(" leading space", f) == " leading space" );
+        CHECK( wxFileName::MakeValidName("Re: hello?", f) == "Re_ hello_" );
+        CHECK( wxFileName::MakeValidName("a<b>c\"d|e*f", f) == "a_b_c_d_e_f" );
+        CHECK( wxFileName::MakeValidName("dir\\file/name", f) == "dir_file_name" );
+        CHECK( wxFileName::MakeValidName("tab\there", f) == "tab_here" );
+        CHECK( wxFileName::MakeValidName("trailing. . ", f) == "trailing" );
+        CHECK( wxFileName::MakeValidName("nul", f) == "_nul" );
+        CHECK( wxFileName::MakeValidName("COM1.txt", f) == "_COM1.txt" );
+        CHECK( wxFileName::MakeValidName("con.", f) == "_con" );
+        CHECK( wxFileName::MakeValidName("", f) == "_" );
+        CHECK( wxFileName::MakeValidName(".", f) == "_" );
+        CHECK( wxFileName::MakeValidName("..", f) == "__" );
+        CHECK( wxFileName::MakeValidName("...", f) == "___" );
+        CHECK( wxFileName::MakeValidName(". .", f) == "___" );
+        CHECK( wxFileName::MakeValidName("   ", f) == "___" );
+        CHECK( wxFileName::MakeValidName(".hidden", f) == ".hidden" );
+    }
+
+    SECTION("Unix")
+    {
+        const wxPathFormat f = wxPATH_UNIX;
+
+        CHECK( wxFileName::MakeValidName("file.txt", f) == "file.txt" );
+        CHECK( wxFileName::MakeValidName("dir/file", f) == "dir_file" );
+        CHECK( wxFileName::MakeValidName("back\\slash: ok", f) == "back\\slash: ok" );
+        CHECK( wxFileName::MakeValidName("what?*", f) == "what__" );
+        CHECK( wxFileName::MakeValidName(wxString("nul\0char", 8), f) == "nul_char" );
+        CHECK( wxFileName::MakeValidName("trailing. ", f) == "trailing. " );
+        CHECK( wxFileName::MakeValidName("nul", f) == "nul" );
+        CHECK( wxFileName::MakeValidName("", f) == "_" );
+        CHECK( wxFileName::MakeValidName(".", f) == "_" );
+        CHECK( wxFileName::MakeValidName("..", f) == "__" );
+        CHECK( wxFileName::MakeValidName("...", f) == "..." );
+    }
+}
+
+TEST_CASE("wxFileName::MakeSafeRelativePath", "[filename]")
+{
+    SECTION("DOS")
+    {
+        const wxPathFormat f = wxPATH_DOS;
+
+        CHECK( wxFileName::MakeSafeRelativePath("file.txt", f) == "file.txt" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir\\file", f) == "dir\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir/sub/file", f) == "dir\\sub\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("\\dir\\\\file\\", f) == "dir\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath(".\\dir\\.\\file", f) == "dir\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("c:\\dir\\file", f) == "c_\\dir\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("\\\\server\\share\\file", f) == "server\\share\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("\\\\?\\c:\\file", f) == "_\\c_\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("nul\\aux.txt", f) == "_nul\\_aux.txt" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir.\\...\\file? ", f) == "dir\\___\\file_" );
+
+        CHECK( wxFileName::MakeSafeRelativePath("..\\evil.txt", f) == "" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir/../file", f) == "" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir\\..", f) == "" );
+        CHECK( wxFileName::MakeSafeRelativePath("", f) == "" );
+        CHECK( wxFileName::MakeSafeRelativePath("\\/.\\", f) == "" );
+    }
+
+    SECTION("Unix")
+    {
+        const wxPathFormat f = wxPATH_UNIX;
+
+        CHECK( wxFileName::MakeSafeRelativePath("dir/file", f) == "dir/file" );
+        CHECK( wxFileName::MakeSafeRelativePath("/etc/passwd", f) == "etc/passwd" );
+        CHECK( wxFileName::MakeSafeRelativePath("./dir//file/", f) == "dir/file" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir\\..\\file", f) == "dir\\..\\file" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir/.../file", f) == "dir/.../file" );
+
+        CHECK( wxFileName::MakeSafeRelativePath("../evil", f) == "" );
+        CHECK( wxFileName::MakeSafeRelativePath("dir/../../evil", f) == "" );
+        CHECK( wxFileName::MakeSafeRelativePath("/", f) == "" );
+    }
+}
+
 #ifdef __WINDOWS__
 
 TEST_CASE("wxFileName::ShortLongPath", "[filename]")
@@ -560,6 +675,9 @@ TEST_CASE("wxFileName::ShortLongPath", "[filename]")
     // the first and subsequent runs, test for this
     CHECK( fn.GetLongPath() == fn.GetLongPath() );
     CHECK( fn.GetShortPath() == fn.GetShortPath() );
+
+    // Extended length paths don't have any short form.
+    CHECK( wxFileName(R"(\\?\C:\Windows\notepad.exe)").GetShortPath().empty() );
 }
 
 #endif // __WINDOWS__
@@ -667,6 +785,96 @@ TEST_CASE("wxFileName::CreateTempFileName", "[filename]")
     }
 }
 
+TEST_CASE("wxFileName::CreateTempDirName", "[filename]")
+{
+    static const struct TestData
+    {
+        const char *prefix;
+        const char *expectedFolder;
+        bool shouldSucceed;
+    } testData[] =
+    {
+        { "", "$SYSTEM_TEMP", true },
+        { "foo", "$SYSTEM_TEMP", true },
+        { "foo.bar", "$SYSTEM_TEMP", true },
+        { "foo.", "$SYSTEM_TEMP", true },
+        { "../bar", "..", true },
+#ifdef __WINDOWS__
+        { "$USER_DOCS_DIR\\", "$USER_DOCS_DIR", true },
+        { "c:\\a\\directory\\which\\does\\not\\exist", "", false },
+#elif defined( __UNIX__ )
+        { "$USER_DOCS_DIR/", "$USER_DOCS_DIR", true },
+        { "/tmp/foo", "/tmp", true },
+        { "/tmp/a/directory/which/does/not/exist", "", false },
+#endif // __UNIX__
+    };
+
+    for ( size_t n = 0; n < WXSIZEOF(testData); n++ )
+    {
+        wxString prefix = testData[n].prefix;
+        prefix.Replace("$USER_DOCS_DIR", wxStandardPaths::Get().GetDocumentsDir());
+
+        INFO("Prefix: " << prefix);
+
+        wxString path;
+        {
+            wxLogNull noLog;
+            path = wxFileName::CreateTempDirName(prefix);
+        }
+        CHECK( path.empty() == !testData[n].shouldSucceed );
+
+        if ( path.empty() )
+            continue;
+
+        INFO("Path: " << path);
+
+        const wxFileName fn(path);
+
+        wxString expected = testData[n].expectedFolder;
+        expected.Replace("$SYSTEM_TEMP", wxStandardPaths::Get().GetTempDir());
+        expected.Replace("$USER_DOCS_DIR", wxStandardPaths::Get().GetDocumentsDir());
+        CHECK( fn.GetPath() == expected );
+
+        wxString name = wxFileName(prefix).GetFullName();
+        CHECK( fn.GetFullName().StartsWith(name) );
+        CHECK( fn.GetFullName() != name );
+
+        CHECK( wxDirExists(path) );
+
+#ifdef __UNIX__
+        wxStructStat st;
+        REQUIRE( wxStat(path, &st) == 0 );
+        CHECK( (st.st_mode & 0777) == 0700 );
+#endif // __UNIX__
+
+        // Check that another directory with the same prefix is different.
+        const wxString path2 = wxFileName::CreateTempDirName(prefix);
+        CHECK( wxDirExists(path2) );
+        CHECK( path2 != path );
+
+        CHECK( wxFileName::Rmdir(path) );
+        CHECK( wxFileName::Rmdir(path2) );
+    }
+
+    wxFileName fn;
+    fn.AssignTempDirName("foo");
+    REQUIRE( fn.IsOk() );
+    CHECK( fn.IsDir() );
+    CHECK( fn.GetDirs().Last().StartsWith("foo") );
+    CHECK( fn.DirExists() );
+    CHECK( fn.Rmdir() );
+
+    {
+        wxLogNull noLog;
+#ifdef __WINDOWS__
+        fn.AssignTempDirName("c:\\a\\directory\\which\\does\\not\\exist");
+#else
+        fn.AssignTempDirName("/tmp/a/directory/which/does/not/exist");
+#endif
+    }
+    CHECK( !fn.IsOk() );
+}
+
 TEST_CASE("wxFileName::GetTimes", "[filename]")
 {
     wxFileName fn(wxFileName::CreateTempFileName("filenametest"));
@@ -708,6 +916,29 @@ TEST_CASE("wxFileName::SetTimes", "[filename]")
 #endif // __WINDOWS__
 }
 
+TEST_CASE("wxFileName::SetTimesOutOfRange", "[filename]")
+{
+    wxFileName fn(wxFileName::CreateTempFileName("filenametest"));
+    REQUIRE( fn.IsOk() );
+    wxON_BLOCK_EXIT1( wxRemoveFile, fn.GetFullPath() );
+
+    wxDateTime dtModOrig;
+    REQUIRE( fn.GetTimes(nullptr, &dtModOrig, nullptr) );
+
+    // This date can be represented neither as FILETIME, which starts in 1601,
+    // nor as time_t, which starts in 1970 for wxDateTime::GetTicks().
+    const wxDateTime dtModify(1, wxDateTime::Jan, 1500);
+    {
+        wxLogNull noLog;
+        CHECK( !fn.SetTimes(nullptr, &dtModify, nullptr) );
+    }
+
+    // Check that the file time wasn't changed.
+    wxDateTime dtMod;
+    REQUIRE( fn.GetTimes(nullptr, &dtMod, nullptr) );
+    CHECK( dtMod == dtModOrig );
+}
+
 TEST_CASE("wxFileName::Exists", "[filename]")
 {
     wxFileName fn(wxFileName::CreateTempFileName("filenametest"));
@@ -746,11 +977,10 @@ TEST_CASE("wxFileName::Exists", "[filename]")
     CHECK( wxFileName::Exists("/proc/self", wxFILE_EXISTS_SYMLINK) );
 #endif // __LINUX__
 #ifndef __VMS
-   // OpenVMS does not have mkdtemp
-    wxString name = dirTemp.GetPath() + "/socktmpdirXXXXXX";
-    wxString socktempdir = wxString::From8BitData(mkdtemp(name.char_str()));
-    wxON_BLOCK_EXIT2(wxRmdir, socktempdir, 0);
-    wxString sockfile = socktempdir + "/socket";
+    TempDir socktempdir("socktmpdir");
+    socktempdir.RequireOk();
+    wxFileName sockfilename(socktempdir.GetName(), "socket");
+    wxString sockfile = sockfilename.GetFullPath();
     wxTCPServer server;
     server.Create(sockfile);
     CHECK( wxFileName::Exists(sockfile, wxFILE_EXISTS_SOCKET) );
@@ -777,6 +1007,196 @@ TEST_CASE("wxFileName::Mkdir", "[filename]")
     //else: creating the directory may fail because of permissions
 }
 
+TEST_CASE("wxFileName::MkdirFull", "[filename]")
+{
+    TempDir tempdir("wxmkdirfull");
+    tempdir.RequireOk();
+
+    const wxString sep = wxFileName::GetPathSeparator();
+    const wxString base = tempdir.GetName() + sep;
+
+    SECTION("Existing directory")
+    {
+        const wxString dir = base + "a" + sep + "b";
+
+        CHECK( wxFileName::Mkdir(dir, wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL) );
+        CHECK( wxFileName::DirExists(dir) );
+
+        // Creating it again is not an error.
+        CHECK( wxFileName::Mkdir(dir, wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL) );
+    }
+
+    SECTION("Existing file")
+    {
+        // But it is an error if there is a file with the same name.
+        const wxString file = base + "file";
+        REQUIRE( wxFile().Create(file) );
+
+        wxLogNull noLog;
+
+        CHECK_FALSE( wxFileName::Mkdir(file, wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL) );
+        CHECK_FALSE( wxFileName::Mkdir(file + sep + "subdir",
+                                       wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL) );
+        CHECK( wxFileName::FileExists(file) );
+    }
+
+#if wxUSE_THREADS
+    // Creating the same directory from several threads at once must succeed in
+    // all of them, whichever one of them really creates it.
+    SECTION("Concurrent creation")
+    {
+        class MkdirThread : public wxThread
+        {
+        public:
+            explicit MkdirThread(const wxString& base)
+                : wxThread(wxTHREAD_JOINABLE),
+                  m_base(base)
+            {
+            }
+
+        protected:
+            virtual ExitCode Entry() override
+            {
+                wxLogNull noLog;
+
+                const wxString sep = wxFileName::GetPathSeparator();
+
+                wxUIntPtr failures = 0;
+                for ( int n = 0; n < 100; ++n )
+                {
+                    wxString dir = m_base + wxString::Format("%d", n);
+                    for ( int depth = 0; depth < 5; ++depth )
+                        dir += sep + "sub";
+
+                    if ( !wxFileName::Mkdir(dir, wxS_DIR_DEFAULT,
+                                            wxPATH_MKDIR_FULL) )
+                        ++failures;
+                }
+
+                return reinterpret_cast<ExitCode>(failures);
+            }
+
+        private:
+            const wxString m_base;
+        };
+
+        std::vector<std::unique_ptr<MkdirThread>> threads;
+        for ( int n = 0; n < 4; ++n )
+        {
+            threads.emplace_back(new MkdirThread(base));
+            REQUIRE( threads.back()->Create() == wxTHREAD_NO_ERROR );
+        }
+
+        for ( auto& thread : threads )
+            CHECK( thread->Run() == wxTHREAD_NO_ERROR );
+
+        for ( auto& thread : threads )
+            CHECK( reinterpret_cast<wxUIntPtr>(thread->Wait()) == 0 );
+    }
+#endif // wxUSE_THREADS
+}
+
+TEST_CASE("wxFileName::RmdirParents", "[filename]")
+{
+    TempDir tempdir("wxrmdirparents");
+    REQUIRE( tempdir.IsOk() );
+
+    // Basic case: removing a directory also removes its now-empty parents,
+    // stopping as soon as a non-empty ancestor is reached.
+    SECTION("wxPATH_RMDIR_PARENTS")
+    {
+        // Create "a/b/c" under the temporary directory and put a file in
+        // "a", so that removing "c" and then "b" should succeed, as they're
+        // empty, but removing "a" should fail because of the file still in
+        // it, stopping the upwards removal there.
+        wxFileName dirA(wxFileName::DirName(tempdir.GetName()));
+        dirA.AppendDir("a");
+        REQUIRE( dirA.Mkdir() );
+
+        wxFileName dirB(dirA);
+        dirB.AppendDir("b");
+        REQUIRE( dirB.Mkdir() );
+
+        wxFileName dirC(dirB);
+        dirC.AppendDir("c");
+        REQUIRE( dirC.Mkdir() );
+
+        wxFileName fileInA(dirA.GetPath(), "file");
+        {
+            wxFile file(fileInA.GetFullPath(), wxFile::write);
+            REQUIRE( file.IsOpened() );
+        }
+
+        CHECK( dirC.Rmdir(wxPATH_RMDIR_PARENTS) );
+
+        CHECK( !dirC.DirExists() );
+        CHECK( !dirB.DirExists() );
+        CHECK( dirA.DirExists() );
+        CHECK( fileInA.FileExists() );
+    }
+
+    // wxPATH_RMDIR_PARENTS can be combined with wxPATH_RMDIR_FULL: the
+    // target directory is removed even if it contains empty subdirectories,
+    // while its ancestors are still only removed if they turn out empty.
+    SECTION("wxPATH_RMDIR_PARENTS | wxPATH_RMDIR_FULL")
+    {
+        // Create "a/f/g", with a sibling file directly in the temporary
+        // directory to stop the upwards removal once "a" is gone, so that
+        // the temporary directory itself is left alone for TempDir to clean
+        // up as usual.
+        wxFileName dirA(wxFileName::DirName(tempdir.GetName()));
+        dirA.AppendDir("a");
+        REQUIRE( dirA.Mkdir() );
+
+        wxFileName dirF(dirA);
+        dirF.AppendDir("f");
+        REQUIRE( dirF.Mkdir() );
+
+        wxFileName dirG(dirF);
+        dirG.AppendDir("g");
+        REQUIRE( dirG.Mkdir() );
+
+        wxFileName keepFile(tempdir.GetName(), "keep");
+        {
+            wxFile file(keepFile.GetFullPath(), wxFile::write);
+            REQUIRE( file.IsOpened() );
+        }
+
+        CHECK( dirF.Rmdir(wxPATH_RMDIR_FULL | wxPATH_RMDIR_PARENTS) );
+
+        CHECK( !dirG.DirExists() );
+        CHECK( !dirF.DirExists() );
+        CHECK( !dirA.DirExists() );
+        CHECK( wxFileName::DirExists(tempdir.GetName()) );
+        CHECK( keepFile.FileExists() );
+    }
+
+    // On the other hand, wxPATH_RMDIR_PARENTS can't be combined with
+    // wxPATH_RMDIR_RECURSIVE, as doing this could silently remove more than
+    // what was explicitly asked for.
+    SECTION("wxPATH_RMDIR_PARENTS | wxPATH_RMDIR_RECURSIVE")
+    {
+        wxFileName dirX(wxFileName::DirName(tempdir.GetName()));
+        dirX.AppendDir("x");
+        REQUIRE( dirX.Mkdir() );
+
+        wxFileName fileInX(dirX.GetPath(), "file");
+        {
+            wxFile file(fileInX.GetFullPath(), wxFile::write);
+            REQUIRE( file.IsOpened() );
+        }
+
+        WX_ASSERT_FAILS_WITH_ASSERT(
+            wxFileName::Rmdir(dirX.GetPath(),
+                wxPATH_RMDIR_RECURSIVE | wxPATH_RMDIR_PARENTS)
+        );
+
+        // Nothing should have been removed.
+        CHECK( dirX.DirExists() );
+        CHECK( fileInX.FileExists() );
+    }
+}
+
 TEST_CASE("wxFileName::SameAs", "[filename]")
 {
     wxFileName fn1( wxFileName::CreateTempFileName( "filenametest1" ) );
@@ -791,24 +1211,20 @@ TEST_CASE("wxFileName::SameAs", "[filename]")
     CHECK( !fn1.SameAs( fn2 ) );
 
 #if defined(__UNIX__)
-    // We need to create a temporary directory and a temporary link.
-    // Unfortunately we can't use wxFileName::CreateTempFileName() for either
-    // as it creates plain files, so use tempnam() explicitly instead.
-    char* tn = tempnam(nullptr, "wxfn1");
-    const wxString tempdir1 = wxString::From8BitData(tn);
-    free(tn);
+    TempDir tempdir("wxfn");
+    tempdir.RequireOk();
 
-    REQUIRE( wxFileName::Mkdir(tempdir1) );
-    // Unfortunately the casts are needed to select the overload we need here.
-    wxON_BLOCK_EXIT2( static_cast<bool (*)(const wxString&, int)>(wxFileName::Rmdir),
-                      tempdir1, static_cast<int>(wxPATH_RMDIR_RECURSIVE) );
+    wxFileName tempdir1fn;
+    tempdir1fn.AssignDir(tempdir.GetName());
+    tempdir1fn.AppendDir("dir1");
+    REQUIRE(tempdir1fn.Mkdir());
+    const wxString tempdir1 = tempdir1fn.GetPath();
 
-    tn = tempnam(nullptr, "wxfn2");
-    const wxString tempdir2 = wxString::From8BitData(tn);
-    free(tn);
+    wxFileName tempdir2fn;
+    tempdir2fn.AssignDir(tempdir.GetName());
+    tempdir2fn.AppendDir("dir2");
+    const wxString tempdir2 = tempdir2fn.GetPath();
     CHECK( symlink(tempdir1.c_str(), tempdir2.c_str()) == 0 );
-    wxON_BLOCK_EXIT1( wxRemoveFile, tempdir2 );
-
 
     wxFileName fn3(tempdir1, "foo");
     wxFileName fn4(tempdir2, "foo");
@@ -830,18 +1246,16 @@ TEST_CASE("wxFileName::SameAs", "[filename]")
 // Tests for functions that are changed by ShouldFollowLink()
 TEST_CASE("wxFileName::Symlinks", "[filename]")
 {
-    const wxString tmpdir(wxStandardPaths::Get().GetTempDir());
+    TempDir tempdirRoot("filenametest");
+    tempdirRoot.RequireOk();
 
+    const wxString tmpdir(wxFileName::GetTempDir());
     wxFileName tmpfn(wxFileName::DirName(tmpdir));
 
-    // Create a temporary directory
 #ifdef __VMS
-    wxString name = tmpdir + ".filenametestXXXXXX]";
-    mkdir( name.char_str() , 0222 );
-    wxString tempdir = name;
+    wxString tempdir = tempdirRoot.GetName();
 #else
-    wxString name = tmpdir + "/filenametestXXXXXX";
-    wxString tempdir = wxString::From8BitData(mkdtemp(name.char_str()));
+    wxString tempdir = tempdirRoot.GetName();
     tempdir << wxFileName::GetPathSeparator();
 #endif
     wxFileName tempdirfn(wxFileName::DirName(tempdir));
@@ -975,8 +1389,11 @@ TEST_CASE("wxFileName::Symlinks", "[filename]")
     CHECK( tmpfn.Exists() );
 
     // Finally removing the directory itself does remove everything.
-    CHECK(tempdirfn.Rmdir(wxPATH_RMDIR_RECURSIVE));
+    const bool removed = tempdirfn.Rmdir(wxPATH_RMDIR_RECURSIVE);
+    CHECK(removed);
     CHECK( !tempdirfn.Exists() );
+    if ( removed )
+        tempdirRoot.Dismiss();
 }
 
 #endif // __UNIX__
@@ -1070,6 +1487,9 @@ TEST_CASE("wxFileName::LongPath", "[filename]")
     // Try accessing it too.
     CHECK( fn.FileExists() );
     CHECK( fn.GetSize() == 8 );
+
+    // There is no short form for such paths.
+    CHECK( fn.GetShortPath().empty() );
 }
 
 #endif // __WINDOWS__

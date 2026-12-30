@@ -628,16 +628,18 @@ bool wxPropertyGridManager::Create( wxWindow *parent,
     if ( !m_pPropGrid )
         m_pPropGrid = CreatePropertyGrid();
 
-    bool res = wxPanel::Create( parent, id, pos, size,
-                                (style & wxWINDOW_STYLE_MASK)|wxWANTS_CHARS,
-                                name );
+    if ( !wxPanel::Create( parent, id, pos, size,
+                           (style & wxWINDOW_STYLE_MASK)|wxWANTS_CHARS,
+                           name ) )
+        return false;
+
     Init2(style);
 
     SetInitialSize(size);
     // Create controls
     RecreateControls();
 
-    return res;
+    return true;
 }
 
 // -----------------------------------------------------------------------
@@ -810,7 +812,7 @@ void wxPropertyGridManager::SetId( wxWindowID winid )
 wxSize wxPropertyGridManager::DoGetBestSize() const
 {
     // Width: margin=15 + columns=2*40 + scroll bar
-    return wxSize(15+2*40+wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, m_pPropGrid), 150);
+    return wxSize(15+2*40+m_pPropGrid->GetScrollbarSize(wxVERTICAL), 150);
 }
 
 // -----------------------------------------------------------------------
@@ -1222,6 +1224,7 @@ wxPropertyGridPage* wxPropertyGridManager::InsertPage( int index,
                  pageObj->GetToolId());
 
             m_pToolbar->Realize();
+            RecalculatePositions(m_width, m_height);
         }
     }
 #else
@@ -1373,6 +1376,7 @@ bool wxPropertyGridManager::RemovePage( int page )
             m_pToolbar->DeleteToolByPos(2);
 
         m_pToolbar->DeleteToolByPos(toolPos);
+        RecalculatePositions(m_width, m_height);
     }
 #endif
 

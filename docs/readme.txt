@@ -1,4 +1,4 @@
-wxWidgets 3.3.3 Release Notes
+wxWidgets 3.9.0 Release Notes
 =============================
 
 Welcome to the latest release of wxWidgets, a free and open source
@@ -16,72 +16,34 @@ more about wxWidgets at:
 
 Documentation is available online at:
 
-* https://docs.wxwidgets.org/3.3.3/
+* https://docs.wxwidgets.org/3.9.0/
 
 wxWidgets sources and binaries for the selected platforms are available for
 download from:
 
 * https://www.wxwidgets.org/downloads/
 
-or, for a more more permanent but less convenient to use link, from
+or, for a more permanent but less convenient to use link, from
 
-* https://github.com/wxWidgets/wxWidgets/releases/tag/v3.3.3/
+* https://github.com/wxWidgets/wxWidgets/releases/tag/v3.9.0/
 
-Please see https://docs.wxwidgets.org/3.3.3/overview_install.html for full
+Please see https://docs.wxwidgets.org/3.9.0/overview_install.html for full
 installation instructions.
 
 
 
-Changes since 3.3.1
--------------------
+Changes since 3.4
+-----------------
 
-This release contains almost a 1000 commits since 3.3.1, including a number of
-new features and improvements:
-
-- Improve accessibility support: fix it for wxCheckBox in dark mode (#26184),
-  add it for wxCheckListBox (#25948), wxStyledTextCtrl (#25956) and minimal
-  support for wxRichTextCtrl (#26202).
-- Add support for minimizing panes in wxAUI (#23986) and improve splitting
-  behaviour in wxAuiNotebook (#26081).
-- Add wxStyledTextCtrlMiniMap (#25887).
-- Allow using GLX and EGL in the same program in wxGTK (#26023).
-- Add support for using LunaSVG for SVG rendering (#25902).
-- Include projects and solution files for MSVC 2026 (#26131).
-- Many visual fixes for macOS 26 Tahoe (#25766, #25743, #25767)
-- Support scrolling, wxListCtrl, wxNotebook in wxiOS (#25827, #25857, #25858).
-- Implement printing support and wxArtProvider in wxQt (#26126, #26210).
-- Generate suspend/resume events in wxOSX (#25778).
-- Make automatic scrolling in wxScrolled<> configurable (#25978).
-- Improve number and currency formatting (#25765).
-- Significant improvements in wxSVGFileDC (#25723).
-- Allow configuring timeouts in wxWebRequest (#25673) and add new
-  wxWebRequestDebugLogger class (#26086).
-- All bundled 3rd party libraries were updated to latest versions (#26010).
-
-There were, of course, also a number of bug fixes:
-
-- Fix using wxSOCKET_NOWAIT_READ and wxSOCKET_WAITALL_WRITE together (#17114).
-- Fix crash on mouse hover after closing tab in wxAuiNotebook (#25959).
-- More dark mode fixes in wxMSW: fix or improve rendering of several controls
-  (#25835), toolbar (#25892) and menus (#26182).
-- More high DPI fixes as well: for wxToolBar (#26038), wxAuiToolBar (#26076),
-  wxPGMultiButton (#26069), wxTreeCtrl state images (#26059), generic
-  wxCalendarCtrl (#25713) and bitmap position in wxDC::DrawLabel() (#25888).
-- Many RTL layout fixes in wxMSW, wxGTK and wxQt (#25426, #25822).
-- Fix multiple bugs in gesture handling in wxGTK (#26241).
+TODO
 
 Please see the change log for the more complete list:
 
-https://raw.githubusercontent.com/wxWidgets/wxWidgets/v3.3.3/docs/changes.txt
+https://raw.githubusercontent.com/wxWidgets/wxWidgets/v3.9.0/docs/changes.txt
 
-and also see
 
-https://raw.githubusercontent.com/wxWidgets/wxWidgets/v3.2.10/docs/changes.txt
-
-as the changes in 3.2.9 and 3.2.10 releases are also included in this one.
-
-Note that in spite of all these changes, wxWidgets 3.3.3 is almost fully
-compatible with wxWidgets 3.2 and updating the existing applications to
+Note that in spite of all these changes, wxWidgets 3.9.0 is almost fully
+compatible with wxWidgets 3.4 and updating the existing applications to
 use it shouldn't require much effort. However please make sure to read the
 "INCOMPATIBLE CHANGES" section of the change log above when upgrading to be
 aware of the breaking changes in it.
@@ -93,16 +55,17 @@ Supported Platforms
 This version of wxWidgets supports the following primary platforms:
 
 * Windows 7, 8, 10 and 11 (32/64 bits).
-* Most Unix variants using the GTK+ toolkit (version 2.6 or newer)
-* macOS (10.10 or newer) using Cocoa (x86-64 or ARM).
+* Linux using the GTK 3 toolkit (version 3.6 or newer)
+* macOS (10.10 or newer, up to 27) using Cocoa (x86-64 or ARM).
 
-There is some support for the following platforms:
+There is some support for the following platforms/toolkits as well:
 
-* Most Unix variants with X11
-* Most Unix variants with GTK+ 1.2
-* Most Unix variants with Qt 5 or newer (experimental)
+* Unix variants with X11.
+* Unix variants with GTK 2.x.
+* Windows or Unix platforms using Qt 5 or 6.
+* Windows platforms with GTK.
 
-All C++ compilers in common use are supported.
+All C++ compilers in common use are supported (only C++11 is required).
 
 
 Licence
@@ -177,4 +140,4 @@ developed by its users and your contributions to it are always welcome!
 
 Have fun!
 
-The wxWidgets Team, July 2025
+The wxWidgets Team, December 2026

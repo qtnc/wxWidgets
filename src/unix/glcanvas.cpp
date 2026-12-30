@@ -313,9 +313,19 @@ void* wxGLCanvasUnix::GetXVisualInfo() const
     return m_impl->GetXVisualInfo();
 }
 
+unsigned long wxGLCanvasUnix::GetXVisualID() const
+{
+    return m_impl->GetXVisualID();
+}
+
 void wxGLCanvasUnix::CallOnRealized()
 {
     m_impl->OnRealized();
+}
+
+void wxGLCanvasUnix::CallOnUnrealized()
+{
+    m_impl->OnUnrealized();
 }
 
 /* static */

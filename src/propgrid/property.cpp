@@ -391,6 +391,8 @@ wxPGCellData::wxPGCellData()
 // wxPGCell
 // -----------------------------------------------------------------------
 
+wxIMPLEMENT_CLASS(wxPGCell, wxObject);
+
 wxPGCell::wxPGCell( const wxString& text,
                     const wxBitmapBundle& bitmap,
                     const wxColour& fgCol,
@@ -480,6 +482,8 @@ void wxPGCell::SetEmptyData()
 // -----------------------------------------------------------------------
 // wxPGChoiceEntry
 // -----------------------------------------------------------------------
+
+wxIMPLEMENT_CLASS(wxPGChoiceEntry, wxPGCell);
 
 wxPGChoiceEntry::wxPGChoiceEntry()
     : wxPGCell()
@@ -3021,8 +3025,8 @@ wxString wxPropertyCategory::GetValueAsString(wxPGPropValFormatFlags flags) cons
 
 static int DoGetTextExtent(const wxWindow* wnd, const wxString& label, const wxFont& font)
 {
-    int x = 0, y = 0;
-    wnd->GetTextExtent(label, &x, &y, nullptr, nullptr, &font);
+    int x;
+    wnd->GetTextExtent(label, &x, nullptr, nullptr, nullptr, &font);
     return x;
 }
 

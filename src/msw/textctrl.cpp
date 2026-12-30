@@ -49,7 +49,10 @@
 
 #include <windowsx.h>
 
+#include "wx/dcmemory.h"
+#include "wx/rawbmp.h"
 #include "wx/msw/private.h"
+#include "wx/msw/private/custompaint.h"
 #include "wx/msw/private/darkmode.h"
 #include "wx/msw/winundef.h"
 
@@ -487,13 +490,6 @@ bool wxTextCtrl::Create(wxWindow *parent,
         // and check for it in our SetDropTarget()
         m_dropTarget = wxRICHTEXT_DEFAULT_DROPTARGET;
 #endif // wxUSE_DRAG_AND_DROP
-
-        if ( wxMSWDarkMode::IsActive() )
-        {
-            // We need to set the colours explicitly for rich text controls.
-            SetBackgroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW));
-            SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
-        }
     }
 #endif // wxUSE_RICHEDIT
 
@@ -503,8 +499,8 @@ bool wxTextCtrl::Create(wxWindow *parent,
 // returns true if the platform should explicitly apply a theme border
 bool wxTextCtrl::CanApplyThemeBorder() const
 {
-    // Standard text control already handles theming
-    return ((GetWindowStyle() & (wxTE_RICH|wxTE_RICH2)) != 0);
+    // Standard text control already handles theming.
+    return IsRich();
 }
 
 bool wxTextCtrl::MSWCreateText(const wxString& value,
@@ -654,20 +650,6 @@ bool wxTextCtrl::MSWCreateText(const wxString& value,
 #if wxUSE_RICHEDIT
     if (IsRich())
     {
-        // RICHEDIT50W automatically adds WS_EX_CLIENTEDGE to its style for
-        // some reason and while this isn't very noticeable in light mode, it
-        // looks really bad in dark mode, so forcibly remove it unless it was
-        // explicitly requested.
-        if ( GetBorder() != wxBORDER_SUNKEN && wxMSWDarkMode::IsActive() )
-        {
-            const auto origExStyle = ::GetWindowLongPtr(GetHwnd(), GWL_EXSTYLE);
-            if ( origExStyle & WS_EX_CLIENTEDGE )
-            {
-                ::SetWindowLongPtr(GetHwnd(), GWL_EXSTYLE,
-                                   origExStyle & ~WS_EX_CLIENTEDGE);
-            }
-        }
-
 #if wxUSE_INKEDIT
         if (IsInkEdit())
         {
@@ -744,12 +726,7 @@ bool wxTextCtrl::MSWCreateText(const wxString& value,
         // non-rich read-only multiline controls have grey background by
         // default under MSW but this is not always appropriate, so forcefully
         // reset the background colour to normal default
-        //
-        // this is not ideal but, after a long discussion on wx-dev (see
-        // http://thread.gmane.org/gmane.comp.lib.wxwidgets.devel/116360/) it
-        // was finally deemed to be the best behaviour by default (and ideally
-        // we'd have a way to change this, see #11521)
-        SetBackgroundColour(GetClassDefaultAttributes().colBg);
+        m_backgroundColour = GetClassDefaultAttributes().colBg;
     }
 
     // Without this, if we pass the size in the constructor and then don't change it,
@@ -1301,7 +1278,24 @@ void wxTextCtrl::DoWriteText(const wxString& value, int flags)
         if ( !m_defaultStyle.IsDefault() )
         {
             long start, end;
-            GetSelection(&start, &end);
+
+            // For the selection style to be taken into account, we must use
+            // EM_REPLACESEL below, WM_SETTEXT ignores the style, so ensure
+            // that we do, selecting all the text if necessary to do the same
+            // thing as WM_SETTEXT would do.
+            if ( !selectionOnly )
+            {
+                start = 0;
+                end = GetLastPosition();
+                SetSelection(start, end); // Select everything.
+
+                selectionOnly = true;
+            }
+            else // We're already only overwriting the selection.
+            {
+                GetSelection(&start, &end);
+            }
+
             SetStyle(start, end, m_defaultStyle);
         }
     }
@@ -1793,6 +1787,8 @@ wxPoint wxTextCtrl::DoPositionToCoords(long pos) const
         LRESULT rc = ::SendMessage(GetHwnd(), EM_POSFROMCHAR, (WPARAM)&pt, pos);
         if ( rc != -1 )
             return wxPoint(pt.x, pt.y);
+
+        return wxDefaultPosition;
     }
     else
 #endif // wxUSE_RICHEDIT
@@ -1861,8 +1857,6 @@ wxPoint wxTextCtrl::DoPositionToCoords(long pos) const
         return wxPoint(static_cast<short>(LOWORD(rc)),
                         static_cast<short>(HIWORD(rc)));
     }
-
-    return wxDefaultPosition;
 }
 
 
@@ -2129,9 +2123,8 @@ bool wxTextCtrl::MSWShouldPreProcessMessage(WXMSG* msg)
         }
     }
 
-    // Delegate all the other checks to the base classes.
-    return wxTextEntry::MSWShouldPreProcessMessage(msg) &&
-                wxControl::MSWShouldPreProcessMessage(msg);
+    // Delegate all the other checks to the base class.
+    return wxControl::MSWShouldPreProcessMessage(msg);
 }
 
 void wxTextCtrl::OnChar(wxKeyEvent& event)
@@ -2411,6 +2404,14 @@ wxTextCtrl::MSWHandleMessage(WXLRESULT *rc,
                              WXWPARAM wParam,
                              WXLPARAM lParam)
 {
+#if wxUSE_RICHEDIT
+    if ( nMsg == WM_PAINT && wxMSWDarkMode::IsActive() && IsRich() && !IsEnabled() )
+    {
+        MSWPaintDarkRichDisabled();
+        return true;
+    }
+#endif
+
     bool processed = wxTextCtrlBase::MSWHandleMessage(rc, nMsg, wParam, lParam);
 
     switch ( nMsg )
@@ -2693,7 +2694,8 @@ bool wxTextCtrl::AcceptsFocusFromKeyboard() const
     // we don't want focus if we can't be edited unless we're a multiline
     // control because then it might be still nice to get focus from keyboard
     // to be able to scroll it without mouse
-    return (IsEditable() || IsMultiLine()) && wxControl::AcceptsFocus();
+    return (IsEditable() || IsMultiLine() || m_enableFocusFromKbd) &&
+            wxControl::AcceptsFocus();
 }
 
 wxSize wxTextCtrl::DoGetBestSize() const
@@ -2866,6 +2868,69 @@ void wxTextCtrl::OnSetFocus(wxFocusEvent& event)
     event.Skip();
 }
 
+bool wxTextCtrl::MSWShouldDrawDarkThemeBorder() const
+{
+    // We need to draw the border for rich edit and when we are not using
+    // DarkMode_DarkTheme. The non-rich control draws a good themed border
+    // with DarkMode_DarkTheme.
+    return IsRich() || !wxMSWDarkMode::HasDarkTheme();
+}
+
+void wxTextCtrl::MSWDrawThemeBorder(WXHDC hdc)
+{
+    if ( IsRich() )
+    {
+        // Always draw a simple border.
+        wxTextCtrlBase::MSWDrawThemeBorder(hdc);
+    }
+    else
+    {
+        // Draw a dark mode border similar to how the control looks in light
+        // mode. If the control has the focus, a blue line appears along the
+        // bottom otherwise a light gray line.
+        RECT rect;
+        wxCopyRectToRECT(GetSize(), rect);
+
+        // Colors taken from the Edit control rendered with
+        // DarkMode_DarkTheme, as can be seen with wxFindReplaceDialog.
+        const COLORREF colOuter = 0x383838;
+        const COLORREF colInnerFocus = 0x212121;
+        const COLORREF colInnerNoFocus = 0x2c2c2c;
+        const COLORREF colBottomFocus = 0xffc24c;
+        const COLORREF colBottomNoFocus = 0xa4a4a4;
+        COLORREF colInner;
+        COLORREF colBottom;
+        int thicknessBot;
+        if ( HasFocus() )
+        {
+            colInner = colInnerFocus;
+            colBottom = colBottomFocus;
+            thicknessBot = 2;
+        }
+        else
+        {
+            colInner = colInnerNoFocus;
+            colBottom = colBottomNoFocus;
+            thicknessBot = 1;
+        }
+
+        // Draw outer 1 pixel thick border with a rectangle. The bottom will be
+        // drawn over later.
+        AutoHBRUSH brushBorder(colOuter);
+        ::FrameRect(hdc, &rect, brushBorder);
+        // Draw inner 1 pixel thick rectangle.
+        AutoHBRUSH brushBg(colInner);
+        RECT rcInner = rect;
+        ::InflateRect(&rcInner, -1, -1);
+        ::FrameRect(hdc, &rcInner, brushBg);
+        // Draw 1 or 2 pixel thick bottom line.
+        AutoHBRUSH brushBottom(colBottom);
+        RECT rcBottom = rect;
+        rcBottom.top = rect.bottom - thicknessBot;
+        ::FillRect(hdc, &rcBottom, brushBottom);
+    }
+}
+
 // the rest of the file only deals with the rich edit controls
 #if wxUSE_RICHEDIT
 
@@ -2930,6 +2995,94 @@ void wxTextCtrl::MSWSetRichZoom()
     denom = 100;
     ::SendMessage(GetHWND(), EM_SETZOOM, (WPARAM)num, (LPARAM)denom);
 }
+
+#endif // wxUSE_RICHEDIT
+
+void wxTextCtrl::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+{
+    if ( wxMSWDarkMode::HasDarkTheme() )
+        support.themeName = L"DarkMode_DarkTheme";
+    else
+        wxTextCtrlBase::MSWGetDarkModeSupport(support);
+}
+
+void wxTextCtrl::MSWSetDarkOrLightMode()
+{
+    wxTextCtrlBase::MSWSetDarkOrLightMode();
+
+    // Update the background for non-rich read-only multiline, unless there
+    // are custom colours. The foreground is updated by
+    // wxControl::DoMSWControlColor().
+    if ( !IsRich() && HasFlag(wxTE_MULTILINE) && HasFlag(wxTE_READONLY) &&
+        !m_hasBgCol && !m_hasFgCol )
+    {
+        m_backgroundColour = GetClassDefaultAttributes().colBg;
+    }
+
+#if wxUSE_RICHEDIT
+    // The rich edit control does not change colours automatically. We adjust
+    // colours only if no custom colours occur. When we leave the control
+    // as-is, it might update partially and look bad. That is better than
+    // overwriting custom colours. The app user can revert the theme without
+    // losing anything.
+    if ( IsRich() && !UseBgCol() && !UseForegroundColour() )
+    {
+        // True if we need to update the background colour.
+        bool setBackground = false;
+
+        if ( wxMSWDarkMode::HasChanged() )
+        {
+            // Get formatting info for all the text.
+            long sel1, sel2;
+            GetSelection(&sel1, &sel2);
+            DoSetSelection(-1, -1, SetSel_NoScroll);
+            WinStruct<CHARFORMAT> cf;
+            ::SendMessage(m_hWnd, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+            DoSetSelection(sel1, sel2, SetSel_NoScroll);
+
+            // Check if all text has the same colour.
+            if ( cf.dwMask & CFM_COLOR )
+            {
+                // If the text colour has not been set or matches the default,
+                // update it. The theme switch may not have finished so we
+                // compare against both the dark and light mode defaults.
+                const auto col = wxColour(cf.crTextColor);
+                const wxColor defDk = wxMSWDarkMode::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+                const wxColor defLt = wxRGBToColour(GetSysColor(COLOR_WINDOWTEXT));
+                if ( !col.IsOk() || col == defDk || col == defLt )
+                {
+                    // Set the text background color.
+                    wxTextAttr attr;
+                    attr.SetFont(m_font);
+                    attr.SetBackgroundColour(
+                        wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW));
+                    SetStyle(-1, -1, attr);
+
+                    // Set text colour.
+                    WinStruct<CHARFORMAT> cf2;
+                    cf2.dwMask = CFM_COLOR;
+                    cf2.crTextColor = wxColourToRGB(
+                        wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
+                    ::SendMessage(m_hWnd, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf2);
+
+                    setBackground = true;
+                }
+            }
+        }
+        else
+        {
+            // Upon window creation, all we need to do is set the background.
+            // The text colour was already set during Create().
+            setBackground = true;
+        }
+
+        if (setBackground)
+            ::SendMessage(m_hWnd, EM_SETBKGNDCOLOR, 0, wxColourToRGB(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW)));
+    }
+#endif
+}
+
+#if wxUSE_RICHEDIT
 
 void wxTextCtrl::MSWUpdateFontOnDPIChange(const wxSize& newDPI)
 {
@@ -3594,10 +3747,10 @@ bool wxTextCtrl::GetStyle(long position, wxTextAttr& style)
 
     LOGFONT lf;
     lf.lfWidth = 0;
-    lf.lfCharSet = ANSI_CHARSET; // FIXME: how to get correct charset?
+    lf.lfCharSet = (cf.dwMask & CFM_CHARSET) ? cf.bCharSet : DEFAULT_CHARSET;
     lf.lfClipPrecision = 0;
     lf.lfEscapement = 0;
-    wxStrcpy(lf.lfFaceName, cf.szFaceName);
+    wxStrlcpy(lf.lfFaceName, cf.szFaceName, WXSIZEOF(lf.lfFaceName));
 
     //NOTE:  we _MUST_ set each of these values to _something_ since we
     //do not call wxZeroMemory on the LOGFONT lf
@@ -3695,8 +3848,8 @@ bool wxTextCtrl::GetStyle(long position, wxTextAttr& style)
     // do format the selection
     (void) ::SendMessage(GetHwnd(), EM_GETPARAFORMAT, 0, (LPARAM) &pf) ;
 
-    style.SetLeftIndent( (int) ((double) pf.dxStartIndent * twips2mm * 10.0), (int) ((double) pf.dxOffset * twips2mm * 10.0) );
-    style.SetRightIndent( (int) ((double) pf.dxRightIndent * twips2mm * 10.0) );
+    style.SetLeftIndent( wxRound((double) pf.dxStartIndent * twips2mm * 10.0), wxRound((double) pf.dxOffset * twips2mm * 10.0) );
+    style.SetRightIndent( wxRound((double) pf.dxRightIndent * twips2mm * 10.0) );
 
     if (pf.wAlignment == PFA_CENTER)
         style.SetAlignment(wxTEXT_ALIGNMENT_CENTRE);
@@ -3711,8 +3864,9 @@ bool wxTextCtrl::GetStyle(long position, wxTextAttr& style)
     size_t i;
     for (i = 0; i < (size_t) pf.cTabCount; i++)
     {
-        tabStops.Add( (int) ((double) (pf.rgxTabs[i] & 0xFFFF) * twips2mm * 10.0) );
+        tabStops.Add( wxRound((double) (pf.rgxTabs[i] & 0xFFFF) * twips2mm * 10.0) );
     }
+    style.SetTabs(tabStops);
 
     if ( changeSel )
     {
@@ -3802,6 +3956,70 @@ bool wxRichEditModule::LoadInkEdit()
 }
 #endif // wxUSE_INKEDIT
 
+// Work around two problems with the rich edit control when disabled in dark
+// mode: the background is light and the text is not gray.
+void wxTextCtrl::MSWPaintDarkRichDisabled()
+{
+    // Paint the control into a memory DC, specified by wParam.
+    auto paint = [this](HWND WXUNUSED(hwnd), WPARAM wParam)
+    {
+        MSWDefWindowProc(WM_PRINTCLIENT, wParam, PRF_CLIENT);
+    };
+
+    // Manipulate the pixels produced by paint().
+    auto postProcess = [](wxBitmap& bmp) -> wxBitmap&
+    {
+        wxNativePixelData data(bmp);
+        wxNativePixelData::Iterator p(data);
+        const COLORREF bgLight = ::GetSysColor(COLOR_3DFACE);
+        const COLORREF bgDark =
+            wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW).GetPixel() & 0xffffff;
+        for ( int y = 0; y < data.GetHeight(); ++y )
+        {
+            wxNativePixelData::Iterator rowStart = p;
+            for ( int x = 0; x < data.GetWidth(); ++x, ++p )
+            {
+                if ( RGB(p.Red(), p.Green(), p.Blue()) == bgLight )
+                {
+                    // Margin area, make dark. This pixel is conceivably
+                    // within anti-aliased text. However, that is unlikely
+                    // because ClearType does not use grayscale. In any case,
+                    // this makes little difference to the overall appearance.
+                    p.Red()   = GetRValue(bgDark);
+                    p.Green() = GetGValue(bgDark);
+                    p.Blue()  = GetBValue(bgDark);
+                }
+                else if ( RGB(p.Red(), p.Green(), p.Blue()) != bgDark )
+                {
+                    // Text area pixel does not match background. Make the
+                    // pixel grayscale and reduce the luminance linearly to
+                    // preserve anti-aliasing. First, compute a luminance
+                    // value 0-255. A weighted formula would result in primary
+                    // coloured text becoming so dim that it disappears. Use
+                    // the maximum of the three channels. For example, this
+                    // gives the same result for pure red as for pure white.
+                    auto lum = p.Red();
+                    if ( lum < p.Green() )
+                        lum = p.Green();
+                    if ( lum < p.Blue() )
+                        lum = p.Blue();
+                    // Dim the value to the gray range 0-127.
+                    lum /= 2;
+                    // Apply as grayscale.
+                    p.Red()   = lum;
+                    p.Green() = lum;
+                    p.Blue()  = lum;
+                }
+            }
+
+            p = rowStart;
+            p.OffsetY(data, 1);
+        }
+        return bmp;
+    };
+
+    wxMSWImpl::CustomPaint(m_hWnd, paint, postProcess);
+}
 
 #endif // wxUSE_RICHEDIT
 

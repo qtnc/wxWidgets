@@ -21,6 +21,8 @@
 
 #include <memory>
 
+constexpr size_t wxNO_ITEM = static_cast<size_t>(-1);
+
 // ============================================================================
 // private classes
 // ============================================================================
@@ -275,13 +277,12 @@ public:
     }
 
     // draw the line on the given DC in icon/list mode
-    void Draw( wxDC *dc, bool current );
+    void Draw( wxDC *dc, const wxPoint& origin, bool current );
 
     // the same in report mode: it needs more parameters as we don't store
     // everything in the item in report mode
     void DrawInReportMode( wxDC *dc,
                            const wxRect& rect,
-                           const wxRect& rectHL,
                            bool highlighted,
                            bool current,
                            bool checked );
@@ -507,7 +508,7 @@ public:
 
     // Make sure that _line_ is the only item highlighted in the control.
     // _oldLine_ is the old focused item.
-    void HighlightOnly( size_t line, size_t oldLine = (size_t)-1 );
+    void HighlightOnly( size_t line, size_t oldLine = wxNO_ITEM );
 
     // In multiple selection mode, instead of sending one notification per item
     // (which is too slow if a lot of items are selected) we send only one notification
@@ -548,6 +549,14 @@ public:
     // the methods which are forwarded to wxListLineData itself in list/icon
     // modes but are here because the lines don't store their positions in the
     // report mode
+
+    // Let the screen readers see the shown items: they are drawn by us and so
+    // are invisible to them otherwise.
+    void UpdateAccessibleItems();
+
+    // The item announced to the screen readers by the last call to the
+    // function above or -1 if there was no current item then.
+    long m_lastAccessibleCurrent = -1;
 
     // get the bound rect for the entire line
     wxRect GetLineRect(size_t line) const;
@@ -623,7 +632,7 @@ public:
     void OnChildFocus(wxChildFocusEvent& event);
 
     void DrawImage( int index, wxDC *dc, int x, int y );
-    void GetImageSize( int index, int &width, int &height ) const;
+    void GetImageSize( int &width, int &height ) const;
 
     void SetImages( wxWithImages *images, const int which );
     void SetItemSpacing( int spacing, bool isSmall = false );
@@ -710,8 +719,14 @@ public:
 
     // change the current (== focused) item, send a notification event
     void ChangeCurrent(size_t current);
-    void ResetCurrent() { ChangeCurrent((size_t)-1); }
-    bool HasCurrent() const { return m_current != (size_t)-1; }
+    void ResetCurrent()
+    {
+        ChangeCurrent(wxNO_ITEM);
+
+        // The anchor doesn't make sense without the current item either.
+        m_anchor = wxNO_ITEM;
+    }
+    bool HasCurrent() const { return m_current != wxNO_ITEM; }
 
     // send out a wxListEvent
     void SendNotify( size_t line,
@@ -742,6 +757,10 @@ public:
     {
         return wxStaticCast(GetParent(), wxGenericListCtrl);
     }
+
+    // Return the position of this window in wxListCtrl coordinates, which are
+    // the ones used in the public API, i.e. take into account the header.
+    wxPoint GetPositionInListCtrl() const;
 
     // get the height of all lines (assuming they all do have the same height)
     wxCoord GetLineHeight() const;
@@ -875,7 +894,7 @@ protected:
     void GetVisibleLinesRange(size_t *from, size_t *to);
 
     // force us to recalculate the range of visible lines
-    void ResetVisibleLinesRange() { m_lineFrom = (size_t)-1; }
+    void ResetVisibleLinesRange() { m_lineFrom = wxNO_ITEM; }
 
     // find the first item starting with the given prefix after the given item
     size_t PrefixFindItem(size_t item, const wxString& prefix) const;
@@ -913,6 +932,11 @@ private:
 
     // Compute the minimal width needed to fully display the column header.
     int ComputeMinHeaderWidth(const wxListHeaderData* header) const;
+
+    // Set the column width if the item uses one of the special negative values
+    // for it, do nothing otherwise.
+    void SetSpecialColumnWidth(wxListHeaderData* column,
+                               const wxListItem& item) const;
 
     // Check if the given point is inside the checkbox of this item.
     //

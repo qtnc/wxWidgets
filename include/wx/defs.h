@@ -146,10 +146,11 @@
 
 /* Enable some warnings not enabled by default if requested. */
 #ifdef wxENABLE_EXTRA_WARNINGS
+/* These are treated as errors and not warnings, otherwise they override -Werror */
 #   ifdef __GNUC__
-#       pragma GCC diagnostic warning "-Wcast-qual"
-#       pragma GCC diagnostic warning "-Wdouble-promotion"
-#       pragma GCC diagnostic warning "-Wextra"
+#       pragma GCC diagnostic error "-Wcast-qual"
+#       pragma GCC diagnostic error "-Wdouble-promotion"
+#       pragma GCC diagnostic error "-Wextra"
 #   endif
 #endif
 
@@ -495,7 +496,7 @@ int wxSsize(const C& c)
 #   endif
 #endif
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)
     #define WX_ATTRIBUTE_UNUSED __attribute__ ((unused))
 #else
     #define WX_ATTRIBUTE_UNUSED
@@ -684,17 +685,6 @@ int wxSsize(const C& c)
 #   define wxGCC_ONLY_WARNING_RESTORE(x)
 #endif
 
-/* Specific macros for -Wcast-function-type warning new in gcc 8. */
-#if wxCHECK_GCC_VERSION(8, 0)
-    #define wxGCC_WARNING_SUPPRESS_CAST_FUNCTION_TYPE() \
-        wxGCC_WARNING_SUPPRESS(cast-function-type)
-    #define wxGCC_WARNING_RESTORE_CAST_FUNCTION_TYPE() \
-        wxGCC_WARNING_RESTORE(cast-function-type)
-#else
-    #define wxGCC_WARNING_SUPPRESS_CAST_FUNCTION_TYPE()
-    #define wxGCC_WARNING_RESTORE_CAST_FUNCTION_TYPE()
-#endif
-
 /*
    Macros to suppress and restore clang warning only when it is valid.
 
@@ -716,6 +706,56 @@ int wxSsize(const C& c)
 #else
 #    define wxCLANG_WARNING_SUPPRESS(x)
 #    define wxCLANG_WARNING_RESTORE(x)
+#endif
+
+/*
+    Specific macros for -Wcast-function-type warning new in gcc 8 and also
+    supported by clang, which enables its -Wcast-function-type-mismatch subset
+    by default in some versions (e.g. Apple clang 17).
+ */
+#if wxCHECK_GCC_VERSION(8, 0)
+    #define wxWARNING_SUPPRESS_CAST_FUNCTION_TYPE() \
+        wxGCC_WARNING_SUPPRESS(cast-function-type)
+    #define wxWARNING_RESTORE_CAST_FUNCTION_TYPE() \
+        wxGCC_WARNING_RESTORE(cast-function-type)
+#else
+    #define wxWARNING_SUPPRESS_CAST_FUNCTION_TYPE() \
+        wxCLANG_WARNING_SUPPRESS(cast-function-type)
+    #define wxWARNING_RESTORE_CAST_FUNCTION_TYPE() \
+        wxCLANG_WARNING_RESTORE(cast-function-type)
+#endif
+
+/*
+   Macros to suppress and restore MSVC warnings, taking the warning number.
+
+   They're used in the same way as wx{GCC,CLANG}_WARNING_XXX above but unlike
+   these macros they can take more than one warning number separated by spaces,
+   e.g. wxMSVC_WARNING_SUPPRESS(4456 4702).
+ */
+#ifdef __VISUALC__
+#   define wxMSVC_WARNING_SUPPRESS(x) \
+        __pragma(warning(push)) \
+        __pragma(warning(disable:x))
+#   define wxMSVC_WARNING_RESTORE(x) \
+        __pragma(warning(pop))
+#else
+#   define wxMSVC_WARNING_SUPPRESS(x)
+#   define wxMSVC_WARNING_RESTORE(x)
+#endif
+
+/*
+    Macros to suppress and restore warnings about deprecated functions.
+ */
+#ifdef __VISUALC__
+#   define wxWARNING_SUPPRESS_DEPRECATED() \
+        wxMSVC_WARNING_SUPPRESS(4996)
+#   define wxWARNING_RESTORE_DEPRECATED() \
+        wxMSVC_WARNING_RESTORE(4996)
+#else /* Not MSVC, so either gcc/clang or we can't define it at all */
+#   define wxWARNING_SUPPRESS_DEPRECATED() \
+        wxGCC_WARNING_SUPPRESS(deprecated-declarations)
+#   define wxWARNING_RESTORE_DEPRECATED() \
+        wxGCC_WARNING_RESTORE(deprecated-declarations)
 #endif
 
 /*
@@ -994,31 +1034,9 @@ typedef double wxFloat64;
 
 typedef double wxDouble;
 
-/*
-    Some (non standard) compilers typedef wchar_t as an existing type instead
-    of treating it as a real fundamental type, set wxWCHAR_T_IS_REAL_TYPE to 0
-    for them and to 1 for all the others.
- */
-#ifndef wxWCHAR_T_IS_REAL_TYPE
-    /*
-        VC++ typedefs wchar_t as unsigned short by default until VC8, that is
-        unless /Za or /Zc:wchar_t option is used in which case _WCHAR_T_DEFINED
-        is defined.
-     */
-#   if defined(__VISUALC__) && !defined(_NATIVE_WCHAR_T_DEFINED)
-#       define wxWCHAR_T_IS_REAL_TYPE 0
-#   else /* compiler having standard-conforming wchar_t */
-#       define wxWCHAR_T_IS_REAL_TYPE 1
-#   endif
-#endif /* !defined(wxWCHAR_T_IS_REAL_TYPE) */
-
-/* Helper macro for doing something dependent on whether wchar_t is or isn't a
-   typedef inside another macro. */
-#if wxWCHAR_T_IS_REAL_TYPE
-    #define wxIF_WCHAR_T_TYPE(x) x
-#else /* !wxWCHAR_T_IS_REAL_TYPE */
-    #define wxIF_WCHAR_T_TYPE(x)
-#endif /* wxWCHAR_T_IS_REAL_TYPE/!wxWCHAR_T_IS_REAL_TYPE */
+/* Macros not used by wx any more but still defined here for compatibility. */
+#define wxWCHAR_T_IS_REAL_TYPE 1
+#define wxIF_WCHAR_T_TYPE(x) x
 
 /*
    Deprecated constant existing only for compatibility, use nullptr directly in
@@ -1040,7 +1058,7 @@ typedef double wxDouble;
     m(unsigned long) \
     wxIF_LONG_LONG_TYPE( m(wxLongLong_t) ) \
     wxIF_LONG_LONG_TYPE( m(wxULongLong_t) ) \
-    wxIF_WCHAR_T_TYPE( m(wchar_t) )
+    m(wchar_t)
 
 /*
     Same as wxDO_FOR_INT_TYPES() but does include char and unsigned char.
@@ -1070,7 +1088,7 @@ typedef double wxDouble;
     m(unsigned long, arg) \
     wxIF_LONG_LONG_TYPE( m(wxLongLong_t, arg) ) \
     wxIF_LONG_LONG_TYPE( m(wxULongLong_t, arg) ) \
-    wxIF_WCHAR_T_TYPE( m(wchar_t, arg) )
+    m(wchar_t, arg)
 
 /*
     Combination of wxDO_FOR_CHAR_INT_TYPES() and wxDO_FOR_INT_TYPES_1():
@@ -2192,7 +2210,7 @@ enum wxKeyCode
 
     /* These are not compatible with unicode characters.
        If you want to get a unicode character from a key event, use
-       wxKeyEvent::GetUnicodeKey                                    */
+       wxKeyEvent::GetUnicodeChar() */
     WXK_START   = 300,
     WXK_LBUTTON,
     WXK_RBUTTON,
@@ -2442,13 +2460,13 @@ enum wxPaperSize
     wxPAPER_10X11,              /*  10 x 11 in */
     wxPAPER_15X11,              /*  15 x 11 in */
     wxPAPER_ENV_INVITE,         /*  Envelope Invite 220 x 220 mm */
-    wxPAPER_LETTER_EXTRA,       /*  Letter Extra 9 \275 x 12 in */
-    wxPAPER_LEGAL_EXTRA,        /*  Legal Extra 9 \275 x 15 in */
-    wxPAPER_TABLOID_EXTRA,      /*  Tabloid Extra 11.69 x 18 in */
+    wxPAPER_LETTER_EXTRA,       /*  Letter Extra 9.5 x 12 in */
+    wxPAPER_LEGAL_EXTRA,        /*  Legal Extra 9.5 x 15 in */
+    wxPAPER_TABLOID_EXTRA,      /*  Tabloid Extra 12 x 18 in */
     wxPAPER_A4_EXTRA,           /*  A4 Extra 9.27 x 12.69 in */
-    wxPAPER_LETTER_TRANSVERSE,  /*  Letter Transverse 8 \275 x 11 in */
+    wxPAPER_LETTER_TRANSVERSE,  /*  Letter Transverse 8.5 x 11 in */
     wxPAPER_A4_TRANSVERSE,      /*  A4 Transverse 210 x 297 mm */
-    wxPAPER_LETTER_EXTRA_TRANSVERSE, /*  Letter Extra Transverse 9\275 x 12 in */
+    wxPAPER_LETTER_EXTRA_TRANSVERSE, /*  Letter Extra Transverse 9.5 x 12 in */
     wxPAPER_A_PLUS,             /*  SuperA/SuperA/A4 227 x 356 mm */
     wxPAPER_B_PLUS,             /*  SuperB/SuperB/A3 305 x 487 mm */
     wxPAPER_LETTER_PLUS,        /*  Letter Plus 8.5 x 12.69 in */
@@ -2840,6 +2858,14 @@ DECLARE_WXCOCOA_OBJC_CLASS(UIPress);
 DECLARE_WXCOCOA_OBJC_CLASS(UIKey);
 DECLARE_WXCOCOA_OBJC_CLASS(EAGLContext);
 DECLARE_WXCOCOA_OBJC_CLASS(UIPasteboard);
+
+#if wxOSX_IPHONE_USE_UISCENE
+DECLARE_WXCOCOA_OBJC_CLASS(UIWindowScene);
+DECLARE_WXCOCOA_OBJC_CLASS(UIScene);
+DECLARE_WXCOCOA_OBJC_CLASS(UISceneSession);
+DECLARE_WXCOCOA_OBJC_CLASS(UISceneConfiguration);
+DECLARE_WXCOCOA_OBJC_CLASS(UISceneConnectionOptions);
+#endif
 
 typedef WX_UIWindow WXWindow;
 typedef WX_UIEvent WXEvent;

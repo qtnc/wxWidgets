@@ -31,19 +31,6 @@
 #include <QtGui/QScreen>
 #include <QtWidgets/QApplication>
 
-static void SetPenColour( QPainter *qtPainter, QColor col )
-{
-    QPen p = qtPainter->pen();
-    p.setColor( col );
-    qtPainter->setPen( p );
-}
-
-static void SetBrushColour( QPainter *qtPainter, QColor col )
-{
-    QBrush b = qtPainter->brush();
-    b.setColor( col );
-    qtPainter->setBrush( b );
-}
 
 class QtDCOffsetHelper
 {
@@ -95,10 +82,10 @@ wxQtDCImpl::wxQtDCImpl( wxDC *owner )
 {
     m_qtPixmap = nullptr;
     m_qtPainter = nullptr;
-    m_rasterColourOp = wxQtNONE;
-    m_qtPenColor = new QColor;
-    m_qtBrushColor = new QColor;
     m_ok = true;
+
+    m_matrixCurrent.reset(new QTransform);
+    m_matrixCurrentInv.reset(new QTransform);
 }
 
 wxQtDCImpl::~wxQtDCImpl()
@@ -111,9 +98,6 @@ wxQtDCImpl::~wxQtDCImpl()
         }
         delete m_qtPainter;
     }
-
-    delete m_qtPenColor;
-    delete m_qtBrushColor;
 }
 
 void wxQtDCImpl::QtPreparePainter( )
@@ -233,8 +217,6 @@ void wxQtDCImpl::SetPen(const wxPen& pen)
     if ( !m_pen.IsOk() ) return;
 
     m_qtPainter->setPen(pen.GetHandle());
-
-    ApplyRasterColourOp();
 }
 
 void wxQtDCImpl::SetBrush(const wxBrush& brush)
@@ -250,8 +232,6 @@ void wxQtDCImpl::SetBrush(const wxBrush& brush)
     }
 
     m_qtPainter->setBrush(m_brush.GetHandle());
-
-    ApplyRasterColourOp();
 }
 
 void wxQtDCImpl::SetBackground(const wxBrush& brush)
@@ -295,15 +275,14 @@ void wxQtDCImpl::SetPalette(const wxPalette& WXUNUSED(palette))
 wxPoint wxQtDCImpl::DeviceToLogical(wxCoord x, wxCoord y) const
 {
     QPointF devicePoint(x, y);
-    const auto invTrans  = m_qtPainter->combinedTransform().inverted();
-    QPointF logicalPoint = invTrans.map(devicePoint);
+    QPointF logicalPoint = m_matrixCurrentInv->map(devicePoint);
     return wxPoint(wxRound(logicalPoint.x()), wxRound(logicalPoint.y()));
 }
 
 wxPoint wxQtDCImpl::LogicalToDevice(wxCoord x, wxCoord y) const
 {
     QPointF logicalPoint(x, y);
-    QPointF devicePoint = m_qtPainter->combinedTransform().map(logicalPoint);
+    QPointF devicePoint = m_matrixCurrent->map(logicalPoint);
     return wxPoint(wxRound(devicePoint.x()), wxRound(devicePoint.y()));
 }
 
@@ -325,29 +304,25 @@ void wxQtDCImpl::SetLogicalFunction(wxRasterOperationMode function)
 {
     m_logicalFunction = function;
 
-    wxQtRasterColourOp rasterColourOp = wxQtNONE;
     switch ( function )
     {
         case wxCLEAR:       // 0
-            m_qtPainter->setCompositionMode( QPainter::CompositionMode_SourceOver );
-            rasterColourOp = wxQtBLACK;
+            m_qtPainter->setCompositionMode( QPainter::RasterOp_ClearDestination );
             break;
         case wxXOR:         // src XOR dst
             m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceXorDestination );
             break;
-        case wxINVERT:      // NOT dst => dst XOR WHITE
-            m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceXorDestination );
-            rasterColourOp = wxQtWHITE;
+        case wxINVERT:      // NOT dst
+            m_qtPainter->setCompositionMode( QPainter::RasterOp_NotDestination );
             break;
-        case wxOR_REVERSE:  // src OR (NOT dst) => (NOT (NOT src)) OR (NOT dst)
-            m_qtPainter->setCompositionMode( QPainter::RasterOp_NotSourceOrNotDestination );
-            rasterColourOp = wxQtINVERT;
+        case wxOR_REVERSE:  // src OR (NOT dst)
+            m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceOrNotDestination );
             break;
         case wxAND_REVERSE: // src AND (NOT dst)
             m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceAndNotDestination );
             break;
         case wxCOPY:        // src
-            m_qtPainter->setCompositionMode( QPainter::CompositionMode_SourceOver );
+            m_qtPainter->setCompositionMode( QPainter::CompositionMode_Source );
             break;
         case wxAND:         // src AND dst
             m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceAndDestination );
@@ -356,7 +331,7 @@ void wxQtDCImpl::SetLogicalFunction(wxRasterOperationMode function)
             m_qtPainter->setCompositionMode( QPainter::RasterOp_NotSourceAndDestination );
             break;
         case wxNO_OP:       // dst
-            m_qtPainter->setCompositionMode( QPainter::CompositionMode_DestinationOver );
+            m_qtPainter->setCompositionMode( QPainter::CompositionMode_Destination );
             break;
         case wxNOR:         // (NOT src) AND (NOT dst)
             m_qtPainter->setCompositionMode( QPainter::RasterOp_NotSourceAndNotDestination );
@@ -368,8 +343,7 @@ void wxQtDCImpl::SetLogicalFunction(wxRasterOperationMode function)
             m_qtPainter->setCompositionMode( QPainter::RasterOp_NotSource );
             break;
         case wxOR_INVERT:   // (NOT src) OR dst
-            m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceOrDestination );
-            rasterColourOp = wxQtINVERT;
+            m_qtPainter->setCompositionMode( QPainter::RasterOp_NotSourceOrDestination );
             break;
         case wxNAND:        // (NOT src) OR (NOT dst)
             m_qtPainter->setCompositionMode( QPainter::RasterOp_NotSourceOrNotDestination );
@@ -378,47 +352,7 @@ void wxQtDCImpl::SetLogicalFunction(wxRasterOperationMode function)
             m_qtPainter->setCompositionMode( QPainter::RasterOp_SourceOrDestination );
             break;
         case wxSET:          // 1
-            m_qtPainter->setCompositionMode( QPainter::CompositionMode_SourceOver );
-            rasterColourOp = wxQtWHITE;
-            break;
-    }
-
-    if ( rasterColourOp != m_rasterColourOp )
-    {
-        // Source colour mode changed
-        m_rasterColourOp = rasterColourOp;
-
-        // Restore original colours and apply new mode
-        SetPenColour( m_qtPainter, *m_qtPenColor );
-        SetBrushColour( m_qtPainter, *m_qtPenColor );
-
-        ApplyRasterColourOp();
-    }
-}
-
-void wxQtDCImpl::ApplyRasterColourOp()
-{
-    // Save colours
-    *m_qtPenColor = m_qtPainter->pen().color();
-    *m_qtBrushColor = m_qtPainter->brush().color();
-
-    // Apply op
-    switch ( m_rasterColourOp )
-    {
-        case wxQtWHITE:
-            SetPenColour( m_qtPainter, QColor( Qt::white ) );
-            SetBrushColour( m_qtPainter, QColor( Qt::white ) );
-            break;
-        case wxQtBLACK:
-            SetPenColour( m_qtPainter, QColor( Qt::black ) );
-            SetBrushColour( m_qtPainter, QColor( Qt::black ) );
-            break;
-        case wxQtINVERT:
-            SetPenColour( m_qtPainter, QColor( ~m_qtPenColor->rgb() ) );
-            SetBrushColour( m_qtPainter, QColor( ~m_qtBrushColor->rgb() ) );
-            break;
-        case wxQtNONE:
-            // No op
+            m_qtPainter->setCompositionMode( QPainter::RasterOp_SetDestination );
             break;
     }
 }
@@ -624,18 +558,18 @@ void wxQtDCImpl::DestroyClippingRegion()
 
 wxLayoutDirection wxQtDCImpl::GetLayoutDirection() const
 {
-    if ( m_layoutDir == wxLayout_Default && m_window )
+    if ( m_qtPainter->isActive() )
     {
-        return m_window->GetLayoutDirection();
+        return m_qtPainter->layoutDirection() == Qt::RightToLeft
+             ? wxLayout_RightToLeft
+             : wxLayout_LeftToRight;
     }
 
-    return m_layoutDir;
+    return m_window ? m_window->GetLayoutDirection() : wxLayout_Default;
 }
 
 void wxQtDCImpl::SetLayoutDirection(wxLayoutDirection dir)
 {
-    m_layoutDir = dir;
-
     // QPainter::setLayoutDirection() affects text drawing only.
     // i.e.: painter's origin and axes orientations are not affected.
     m_qtPainter->setLayoutDirection(dir == wxLayout_RightToLeft ? Qt::RightToLeft
@@ -907,7 +841,7 @@ void wxQtDCImpl::DoDrawRotatedText(const wxString& text,
     while ( tokenizer.HasMoreTokens() )
     {
         const wxString line = tokenizer.GetNextToken();
-        m_qtPainter->drawText(0, lineSpacing, 1, 1, Qt::TextDontClip,
+        m_qtPainter->drawText(0, lineSpacing, 1, 1, Qt::TextDontClip|Qt::TextExpandTabs,
                               wxQtConvertString(line), boundingRectPtr);
         lineSpacing += metrics.lineSpacing();
 
@@ -924,7 +858,6 @@ void wxQtDCImpl::DoDrawRotatedText(const wxString& text,
     {
         const double rad = wxDegToRad(angle);
 
-        const QFontMetrics metrics = m_qtPainter->fontMetrics();
         const QRect rect = metrics.boundingRect(wxQtConvertString(text));
         const int w = rect.width();
         const int h = rect.height();
@@ -948,13 +881,38 @@ bool wxQtDCImpl::DoBlit(wxCoord xdest, wxCoord ydest,
                     wxCoord WXUNUSED(xsrcMask),
                     wxCoord WXUNUSED(ysrcMask) )
 {
-    wxQtDCImpl *implSource = (wxQtDCImpl*)source->GetImpl();
+    QPixmap  qtDummySource;
+    QPixmap* qtSource = &qtDummySource;
 
-    QPixmap *qtSource = implSource->GetQPixmap();
+    if ( rop == wxCLEAR || rop == wxINVERT || rop == wxNO_OP || rop == wxSET )
+    {
+        // qtSource is already initialized to point to qtDummySource.
+        // Notice that all we need to do is make qtDummySource a valid object,
+        // i.e. ensure that !qtDummySource.isNull() is true, before passing it to
+        // drawPixmap() or drawImage() below. The actual content of qtDummySource
+        // doesn't matter for these raster operations since it will not actually
+        // be used by either function.
+
+        qtDummySource = std::move(QPixmap(1, 1));
+    }
+    else
+    {
+        wxQtDCImpl *implSource = (wxQtDCImpl*)source->GetImpl();
+
+        qtSource = implSource->GetQPixmap();
+    }
 
     // Not a CHECK on purpose
     if ( !qtSource )
         return false;
+
+    if ( GetLayoutDirection() == wxLayout_RightToLeft )
+    {
+        // blit is not mirrored
+        m_qtPainter->save();
+        m_qtPainter->scale(-1, 1);
+        xdest = -xdest - width;
+    }
 
     // Change logical function
     wxRasterOperationMode savedMode = GetLogicalFunction();
@@ -977,6 +935,11 @@ bool wxQtDCImpl::DoBlit(wxCoord xdest, wxCoord ydest,
     }
 
     SetLogicalFunction( savedMode );
+
+    if ( GetLayoutDirection() == wxLayout_RightToLeft )
+    {
+        m_qtPainter->restore();
+    }
 
     return true;
 }
@@ -1074,10 +1037,22 @@ void wxQtDCImpl::DoDrawPolyPolygon(int n,
 
 void wxQtDCImpl::ComputeScaleAndOrigin()
 {
-    QTransform t;
+    wxDCImpl::ComputeScaleAndOrigin();
+
+    QTransform matrixCurrent;
+
+    matrixCurrent.translate( m_deviceOriginX + m_deviceLocalOriginX - m_logicalOriginX * m_signX * m_scaleX,
+                             m_deviceOriginY + m_deviceLocalOriginY - m_logicalOriginY * m_signY * m_scaleY );
+
+    matrixCurrent.scale( m_scaleX * m_signX, m_scaleY * m_signY );
+
+    *m_matrixCurrent = matrixCurrent;
+    *m_matrixCurrentInv = matrixCurrent.inverted();
 
     if ( GetLayoutDirection() == wxLayout_RightToLeft )
     {
+        QTransform matrixRTL;
+
         int w;
 
         if ( m_window )
@@ -1085,24 +1060,14 @@ void wxQtDCImpl::ComputeScaleAndOrigin()
         else
             GetSize(&w, nullptr);
 
-        t.translate(w, 0);
-        t.scale(-1, 1);
+        matrixRTL.translate(w, 0);
+        matrixRTL.scale(-1, 1);
+
+        matrixCurrent *= matrixRTL;
     }
 
-    // First apply device origin
-    t.translate( m_deviceOriginX + m_deviceLocalOriginX,
-                 m_deviceOriginY + m_deviceLocalOriginY );
-
-    // Second, scale
-    m_scaleX = m_logicalScaleX * m_userScaleX;
-    m_scaleY = m_logicalScaleY * m_userScaleY;
-    t.scale( m_scaleX * m_signX, m_scaleY * m_signY );
-
-    // Finally, logical origin
-    t.translate( -m_logicalOriginX, -m_logicalOriginY );
-
     // Apply transform to QPainter, overwriting the previous one
-    m_qtPainter->setWorldTransform(t, false);
+    m_qtPainter->setWorldTransform(matrixCurrent, false);
 
     m_isClipBoxValid = false;
 }

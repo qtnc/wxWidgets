@@ -25,6 +25,7 @@
 #include "wx/imaglist.h"
 #include "listbasetest.h"
 #include "testableframe.h"
+#include "waitfor.h"
 #include "wx/uiaction.h"
 
 // ----------------------------------------------------------------------------
@@ -64,6 +65,46 @@ ListCtrlTestCase::~ListCtrlTestCase()
 }
 
 wxLIST_BASE_TESTS(ListCtrl, "[listctrl]")
+wxLIST_SELECTION_TESTS(ListCtrl, "[listctrl]")
+
+// This test relies on overriding GetDPI() to simulate using high DPI, which only
+// works for the native wxMSW control: the generic one uses the DPI of its child
+// window and the other ports either don't scale DIPs or don't use
+// wxLIST_DEFAULT_COL_WIDTH at all.
+#if defined(__WXMSW__) && !defined(__WXUNIVERSAL__)
+
+TEST_CASE("ListCtrl::DefaultColumnWidth", "[listctrl]")
+{
+    class HighDPIListCtrl : public wxListCtrl
+    {
+    public:
+        explicit HighDPIListCtrl(wxWindow* parent)
+            : wxListCtrl(parent, wxID_ANY, wxDefaultPosition, wxSize(400, 200),
+                         wxLC_REPORT)
+        {
+        }
+
+        virtual wxSize GetDPI() const override { return wxSize(192, 192); }
+    };
+
+    auto list = make_unique<HighDPIListCtrl>(wxTheApp->GetTopWindow());
+
+    // Check both the column without any width at all and the one using
+    // wxLIST_AUTOSIZE, which means the same thing when inserting columns.
+    wxListItem item;
+    item.SetText("No width");
+    list->InsertColumn(0, item);
+    CHECK( list->GetColumnWidth(0) == 2*wxLIST_DEFAULT_COL_WIDTH );
+
+    list->InsertColumn(1, "Default");
+    CHECK( list->GetColumnWidth(1) == 2*wxLIST_DEFAULT_COL_WIDTH );
+
+    // Explicitly specified width is in pixels and must not be scaled.
+    list->InsertColumn(2, "Fixed", wxLIST_FORMAT_LEFT, 40);
+    CHECK( list->GetColumnWidth(2) == 40 );
+}
+
+#endif // native wxMSW
 
 // Note that wxLIST_BASE_TESTS() already defines "ListCtrl::EditLabel" test.
 TEST_CASE_METHOD(ListCtrlTestCase, "ListCtrl::CallEditLabel", "[listctrl]")
@@ -153,6 +194,117 @@ TEST_CASE_METHOD(ListCtrlTestCase, "ListCtrl::ColumnCount", "[listctrl]")
     CHECK(m_list->GetColumnCount() == 0);
 }
 
+TEST_CASE_METHOD(ListCtrlTestCase, "ListCtrl::CheckItem", "[listctrl]")
+{
+    if ( !m_list->EnableCheckBoxes() )
+        return;
+
+    m_list->InsertColumn(0, "Column 0");
+    m_list->InsertItem(0, "Item 0");
+
+    EventCounter checked(m_list, wxEVT_LIST_ITEM_CHECKED);
+    EventCounter unchecked(m_list, wxEVT_LIST_ITEM_UNCHECKED);
+
+    CHECK( !m_list->IsItemChecked(0) );
+
+    // Unchecking an unchecked item doesn't do anything.
+    m_list->CheckItem(0, false);
+    CHECK( !m_list->IsItemChecked(0) );
+    CHECK( checked.GetCount() == 0 );
+    CHECK( unchecked.GetCount() == 0 );
+
+    m_list->CheckItem(0, true);
+    CHECK( m_list->IsItemChecked(0) );
+    CHECK( checked.GetCount() == 1 );
+    CHECK( unchecked.GetCount() == 0 );
+    checked.Clear();
+
+    // And neither does checking an already checked one.
+    m_list->CheckItem(0, true);
+    CHECK( m_list->IsItemChecked(0) );
+    CHECK( checked.GetCount() == 0 );
+    CHECK( unchecked.GetCount() == 0 );
+
+    m_list->CheckItem(0, false);
+    CHECK( !m_list->IsItemChecked(0) );
+    CHECK( checked.GetCount() == 0 );
+    CHECK( unchecked.GetCount() == 1 );
+}
+
+// wxQt doesn't support virtual list controls with checkboxes currently.
+#ifndef __WXQT__
+
+TEST_CASE_METHOD(ListCtrlTestCase, "ListCtrl::CheckItemVirtual", "[listctrl]")
+{
+    // Virtual list control storing the checked state of its single item
+    // itself, as a real application would do.
+    //
+    // Note that we can't use EventCounter here because it doesn't skip the
+    // command events, so our handlers wouldn't be called if we did, and we
+    // count the events ourselves instead.
+    class CheckableVirtualListCtrl : public wxListCtrl
+    {
+    public:
+        CheckableVirtualListCtrl()
+            : wxListCtrl(wxTheApp->GetTopWindow(), wxID_ANY,
+                         wxDefaultPosition, wxDefaultSize,
+                         wxLC_REPORT | wxLC_VIRTUAL)
+        {
+            Bind(wxEVT_LIST_ITEM_CHECKED, [this](wxListEvent&)
+                {
+                    m_checked = true;
+                    m_checkedCount++;
+                });
+            Bind(wxEVT_LIST_ITEM_UNCHECKED, [this](wxListEvent&)
+                {
+                    m_checked = false;
+                    m_uncheckedCount++;
+                });
+        }
+
+        wxString OnGetItemText(long, long) const override { return "Item"; }
+        bool OnGetItemIsChecked(long) const override { return m_checked; }
+
+        int m_checkedCount = 0;
+        int m_uncheckedCount = 0;
+
+    private:
+        bool m_checked = false;
+    };
+
+    delete m_list;
+    auto* const list = new CheckableVirtualListCtrl();
+    m_list = list;
+
+    if ( !m_list->EnableCheckBoxes() )
+        return;
+
+    m_list->InsertColumn(0, "Column 0");
+    m_list->SetItemCount(1);
+
+    CHECK( !m_list->IsItemChecked(0) );
+
+    m_list->CheckItem(0, true);
+    CHECK( m_list->IsItemChecked(0) );
+    CHECK( list->m_checkedCount == 1 );
+    CHECK( list->m_uncheckedCount == 0 );
+
+    // Unlike for non-virtual controls, the events are always generated for
+    // the virtual ones, even if the state doesn't change, as it's not stored
+    // by the control itself.
+    m_list->CheckItem(0, true);
+    CHECK( m_list->IsItemChecked(0) );
+    CHECK( list->m_checkedCount == 2 );
+    CHECK( list->m_uncheckedCount == 0 );
+
+    m_list->CheckItem(0, false);
+    CHECK( !m_list->IsItemChecked(0) );
+    CHECK( list->m_checkedCount == 2 );
+    CHECK( list->m_uncheckedCount == 1 );
+}
+
+#endif // __WXQT__
+
 #if wxUSE_UIACTIONSIMULATOR
 
 TEST_CASE_METHOD(ListCtrlTestCase, "ListCtrl::ColumnDrag", "[listctrl]")
@@ -184,7 +336,13 @@ TEST_CASE_METHOD(ListCtrlTestCase, "ListCtrl::ColumnDrag", "[listctrl]")
     wxYield();
 
     sim.MouseUp();
-    wxYield();
+
+    // The simulated input is processed asynchronously and may take quite a
+    // while to arrive when the machine is busy (as is often the case in the CI
+    // builds), so wait until the last event is received: as the input events
+    // are processed in order, all the previous ones must have been received
+    // by then too.
+    WaitFor("drag end", [&]() { return enddrag.GetCount() > 0; }, 5000);
 
     CHECK( begindrag.GetCount() == 1 );
     CHECK( dragging.GetCount() > 0 );

@@ -219,6 +219,18 @@ wxFont::wxFont(int size,
     Create(wxSize(0, size), (wxFontFamily)family, (wxFontStyle)style, (wxFontWeight)weight, underlined, face, encoding);
 }
 
+bool wxFont::Create(int size, wxFontFamily family, wxFontStyle style,
+        wxFontWeight weight, bool underlined, const wxString& face,
+        wxFontEncoding encoding)
+{
+    UnRef();
+
+    m_refData = new wxFontRefData(InfoFromLegacyParams(size, family, style,
+                                                       weight, underlined, face,
+                                                       encoding));
+
+    return true;
+}
 
 bool wxFont::Create(wxSize size, wxFontFamily family, wxFontStyle style,
         wxFontWeight weight, bool underlined, const wxString& face,
@@ -623,3 +635,30 @@ wxString wxNativeFontInfo::ToUserString() const
 {
     return ToString();
 }
+
+// ----------------------------------------------------------------------------
+// Support for adding private fonts
+// ----------------------------------------------------------------------------
+
+#if wxUSE_PRIVATE_FONTS
+
+#include "wx/fontenum.h"
+
+#include <QtGui/QFontDatabase>
+
+bool wxFontBase::AddPrivateFont(const wxString& strFilename)
+{
+    const int iFontID =
+        QFontDatabase::addApplicationFont( wxQtConvertString(strFilename) );
+    if ( iFontID == -1 )
+        return false;
+
+    // Ensure that the face names defined by private fonts are recognized by
+    // our SetFaceName() which uses wxFontEnumerator to check if the name is in
+    // the list of available faces.
+    wxFontEnumerator::InvalidateCache();
+
+    return true;
+}
+
+#endif // wxUSE_PRIVATE_FONTS

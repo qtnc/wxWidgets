@@ -17,7 +17,6 @@
 
 CGRect wxToNSRect(UIView* parent, const wxRect& r )
 {
-    CGRect frame = parent ? [parent bounds] : [[UIScreen mainScreen] bounds];
     int y = r.y;
     int x = r.x ;
     return CGRectMake(x, y, r.width , r.height);
@@ -25,7 +24,6 @@ CGRect wxToNSRect(UIView* parent, const wxRect& r )
 
 wxRect wxFromNSRect( UIView* parent, const CGRect& rect )
 {
-    CGRect frame = parent ? [parent bounds] : [[UIScreen mainScreen] bounds];
     int y = rect.origin.y;
     int x = rect.origin.x;
     return wxRect( x, y, rect.size.width, rect.size.height );
@@ -33,7 +31,6 @@ wxRect wxFromNSRect( UIView* parent, const CGRect& rect )
 
 CGPoint wxToNSPoint( UIView* parent, const wxPoint& p )
 {
-    CGRect frame = parent ? [parent bounds] : [[UIScreen mainScreen] bounds];
     int x = p.x ;
     int y = p.y;
     return CGPointMake(x, y);
@@ -41,7 +38,6 @@ CGPoint wxToNSPoint( UIView* parent, const wxPoint& p )
 
 wxPoint wxFromNSPoint( UIView* parent, const CGPoint& p )
 {
-    CGRect frame = parent ? [parent bounds] : [[UIScreen mainScreen] bounds];
     int x = p.x;
     int y = p.y;
     return wxPoint( x, y);
@@ -49,7 +45,6 @@ wxPoint wxFromNSPoint( UIView* parent, const CGPoint& p )
 
 CGPoint wxToNSPointF( UIView* parent, const wxPoint2DDouble& p )
 {
-    CGRect frame = parent ? [parent bounds] : [[UIScreen mainScreen] bounds];
     double x = p.m_x;
     double y = p.m_y;
     return CGPointMake(x, y);
@@ -57,7 +52,6 @@ CGPoint wxToNSPointF( UIView* parent, const wxPoint2DDouble& p )
 
 wxPoint2DDouble wxFromNSPointF( UIView* parent, const CGPoint& p )
 {
-    CGRect frame = parent ? [parent bounds] : [[UIScreen mainScreen] bounds];
     double x = p.x;
     double y = p.y;
     return wxPoint2DDouble(x, y);
@@ -110,8 +104,8 @@ void wxNonOwnedWindowIPhoneImpl::WillBeDestroyed()
 {
 }
 
-void wxNonOwnedWindowIPhoneImpl::Create( wxWindow* parent, const wxPoint& pos, const wxSize& size,
-long style, long extraStyle, const wxString& name )
+void wxNonOwnedWindowIPhoneImpl::Create( wxWindow* /*parent*/, const wxPoint& /*pos*/, const wxSize& size,
+long style, long /*extraStyle*/, const wxString& /*name*/ )
 {
     m_macWindow = [UIWindow alloc];
 
@@ -141,7 +135,14 @@ long style, long extraStyle, const wxString& name )
         level = UIWindowLevelAlert;
     CGRect r = CGRectMake( 0, 0, size.x, size.y) ;
 
+#if wxOSX_IPHONE_USE_UISCENE
+    wxASSERT_MSG( wxTheApp->OSXGetCurrentUIScene(), "There must be a current UIWindowScene when initializing UIWindows" );
+
+    [m_macWindow initWithWindowScene:(UIWindowScene*) wxTheApp->OSXGetCurrentUIScene() ];
+    [m_macWindow setFrame:r];
+#else
     [m_macWindow initWithFrame:r ];
+#endif
     [m_macWindow setHidden:YES];
 
     [m_macWindow setWindowLevel:level];
@@ -187,7 +188,7 @@ bool wxNonOwnedWindowIPhoneImpl::Show(bool show)
     return true;
 }
 
-bool wxNonOwnedWindowIPhoneImpl::ShowWithEffect(bool show, wxShowEffect effect, unsigned timeout)
+bool wxNonOwnedWindowIPhoneImpl::ShowWithEffect(bool show, wxShowEffect /*effect*/, unsigned /*timeout*/)
 {
     return Show(show);
 }
@@ -203,17 +204,17 @@ bool wxNonOwnedWindowIPhoneImpl::SetTransparent(wxByte alpha)
     return true;
 }
 
-bool wxNonOwnedWindowIPhoneImpl::SetBackgroundColour(const wxColour& col )
+bool wxNonOwnedWindowIPhoneImpl::SetBackgroundColour(const wxColour& /*col*/ )
 {
     return true;
 }
 
-void wxNonOwnedWindowIPhoneImpl::SetExtraStyle( long exStyle )
+void wxNonOwnedWindowIPhoneImpl::SetExtraStyle( long /*exStyle*/ )
 {
     // no special styles supported
 }
 
-bool wxNonOwnedWindowIPhoneImpl::SetBackgroundStyle(wxBackgroundStyle style)
+bool wxNonOwnedWindowIPhoneImpl::SetBackgroundStyle(wxBackgroundStyle /*style*/)
 {
     return true;
 }
@@ -261,12 +262,12 @@ void wxNonOwnedWindowIPhoneImpl::GetContentArea( int& left, int &top, int &width
     top = r.origin.y;
 }
 
-bool wxNonOwnedWindowIPhoneImpl::SetShape(const wxRegion& region)
+bool wxNonOwnedWindowIPhoneImpl::SetShape(const wxRegion& /*region*/)
 {
     return false;
 }
 
-void wxNonOwnedWindowIPhoneImpl::SetTitle( const wxString& title )
+void wxNonOwnedWindowIPhoneImpl::SetTitle( const wxString& /*title*/ )
 {
 // TODO change title of app ?
 }
@@ -281,7 +282,7 @@ bool wxNonOwnedWindowIPhoneImpl::IsIconized() const
     return false;
 }
 
-void wxNonOwnedWindowIPhoneImpl::Iconize( bool iconize )
+void wxNonOwnedWindowIPhoneImpl::Iconize( bool /*iconize*/ )
 {
 }
 
@@ -304,7 +305,7 @@ bool wxNonOwnedWindowIPhoneImpl::EnableFullScreenView(bool WXUNUSED(enable), lon
     return true;
 }
 
-bool wxNonOwnedWindowIPhoneImpl::ShowFullScreen(bool show, long style)
+bool wxNonOwnedWindowIPhoneImpl::ShowFullScreen(bool /*show*/, long /*style*/)
 {
     return true;
 }
@@ -353,14 +354,24 @@ wxWidgetImpl* wxWidgetImpl::CreateContentView( wxNonOwnedWindow* now )
 {
     UIWindow* toplevelwindow = now->GetWXWindow();
     CGRect frame = [toplevelwindow bounds];
-    CGRect appframe = [[UIScreen mainScreen] applicationFrame];
-    BOOL fullscreen = now->GetWindowStyle() == wxDEFAULT_FRAME_STYLE && [[UIApplication sharedApplication] statusBarStyle] == UIStatusBarStyleBlackTranslucent;
 
-    wxUIContentView* contentview = [[wxUIContentView alloc] initWithFrame:( fullscreen ? frame : appframe ) ];
+    wxGCC_WARNING_SUPPRESS(deprecated-declarations)
+#if wxOSX_IPHONE_USE_UISCENE
+    UIWindowScene* scene = [toplevelwindow windowScene];
+    CGRect appframe = [[scene screen] bounds];
+#else
+    CGRect appframe = [[UIScreen mainScreen] applicationFrame];
+#endif
+    BOOL fullscreen = now->GetWindowStyle() == wxDEFAULT_FRAME_STYLE && [[UIApplication sharedApplication] statusBarStyle] == UIStatusBarStyleBlackTranslucent;
+    wxGCC_WARNING_RESTORE(deprecated-declarations)
+
+    wxUIContentView* contentview = [[wxUIContentView alloc] initWithFrame:( fullscreen ? appframe : frame ) ];
     contentview.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     wxUIContentViewController* controller = [[wxUIContentViewController alloc] initWithNibName:nil bundle:nil];
 
+    wxGCC_WARNING_SUPPRESS(deprecated-declarations)
     controller.wantsFullScreenLayout = fullscreen;
+    wxGCC_WARNING_RESTORE(deprecated-declarations)
 
     controller.view = contentview;
     [contentview release];
@@ -413,9 +424,6 @@ wxWidgetImpl* wxWidgetImpl::CreateContentView( wxNonOwnedWindow* now )
 
 - (BOOL) shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation) interfaceOrientation
 {
-    wxWidgetIPhoneImpl* impl = (wxWidgetIPhoneImpl* ) wxWidgetImpl::FindFromWXWidget( [self view] );
-    wxNonOwnedWindow* now = dynamic_cast<wxNonOwnedWindow*> (impl->GetWXPeer());
-
     // TODO: determine NO or YES based on min size requirements (whether it fits on the new orientation)
 
     return YES;

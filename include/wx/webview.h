@@ -172,6 +172,7 @@ public:
     void SetDataPath(const wxString& path);
     wxString GetDataPath() const;
     bool EnablePersistentStorage(bool enable);
+    static bool DisableGPUAcceleration();
 
     const wxString& GetBackend() const { return m_backend; }
 
@@ -208,6 +209,9 @@ public:
         return wxVersionInfo();
     }
     virtual wxWebViewConfiguration CreateConfiguration() = 0;
+
+private:
+    wxDECLARE_ABSTRACT_CLASS(wxWebViewFactory);
 };
 
 using wxStringWebViewFactoryMap = std::unordered_map<wxString, wxSharedPtr<wxWebViewFactory>>;
@@ -276,14 +280,23 @@ public:
 #if wxUSE_PRINTING_ARCHITECTURE
     virtual void Print(const wxPrintData& printData, int flags = wxWEBVIEW_PRINT_DEFAULT);
 #endif
+    virtual bool PrintToPDF(const wxString& WXUNUSED(filePath))
+    { return false; }
+#if wxUSE_PRINTING_ARCHITECTURE
+    virtual bool PrintToPDF(const wxString& WXUNUSED(filePath),
+                            const wxPrintData& WXUNUSED(printData))
+    { return false; }
+#endif
     virtual void RegisterHandler(wxSharedPtr<wxWebViewHandler> handler) = 0;
     virtual void Reload(wxWebViewReloadFlags flags = wxWEBVIEW_RELOAD_DEFAULT) = 0;
     virtual bool SetUserAgent(const wxString& userAgent) { wxUnusedVar(userAgent); return false; }
     virtual wxString GetUserAgent() const;
     virtual bool SetProxy(const wxString& proxy) { wxUnusedVar(proxy); return false; }
+#if wxUSE_DATETIME
     virtual bool ClearBrowsingData(int types = wxWEBVIEW_BROWSING_DATA_ALL,
                                    wxDateTime since = {})
     { wxUnusedVar(types); wxUnusedVar(since); return false; }
+#endif // wxUSE_DATETIME
 
     // Script
     virtual bool RunScript(const wxString& javascript, wxString* output = nullptr) const;
@@ -356,6 +369,10 @@ public:
     virtual void* GetNativeBackend() const = 0;
     //Find function
     virtual long Find(const wxString& text, int flags = wxWEBVIEW_FIND_DEFAULT);
+
+    // Implementation only: send wxEVT_WEBVIEW_FAILED event with the given
+    // user-readable explanation of the problem.
+    void NotifyWebViewFailed(const wxString& explanation);
 
 protected:
     virtual void DoSetPage(const wxString& html, const wxString& baseUrl) = 0;
@@ -441,7 +458,7 @@ public:
 private:
     wxString m_url;
     wxString m_target;
-    wxWebViewNavigationActionFlags m_actionFlags;
+    wxWebViewNavigationActionFlags m_actionFlags = wxWEBVIEW_NAV_ACTION_NONE;
     wxString m_messageHandler;
 
     wxDECLARE_DYNAMIC_CLASS_NO_ASSIGN_DEF_COPY(wxWebViewEvent);
@@ -452,6 +469,7 @@ wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_NAVIGATING, wxWebVi
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_NAVIGATED, wxWebViewEvent );
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_LOADED, wxWebViewEvent );
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_ERROR, wxWebViewEvent );
+wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, wxWebViewEvent );
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_NEWWINDOW, wxWebViewEvent );
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_NEWWINDOW_FEATURES, wxWebViewEvent );
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_WINDOW_CLOSE_REQUESTED, wxWebViewEvent);
@@ -460,6 +478,8 @@ wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_FULLSCREEN_CHANGED,
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, wxWebViewEvent);
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_SCRIPT_RESULT, wxWebViewEvent);
 wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_BROWSING_DATA_CLEARED, wxWebViewEvent);
+wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_PDF_SAVED, wxWebViewEvent);
+wxDECLARE_EXPORTED_EVENT( WXDLLIMPEXP_WEBVIEW, wxEVT_WEBVIEW_FAILED, wxWebViewEvent);
 
 typedef void (wxEvtHandler::*wxWebViewEventFunction)
              (wxWebViewEvent&);
@@ -487,6 +507,10 @@ typedef void (wxEvtHandler::*wxWebViewEventFunction)
     wx__DECLARE_EVT1(wxEVT_WEBVIEW_ERROR, id, \
                      wxWebViewEventHandler(fn))
 
+#define EVT_WEBVIEW_DOWNLOAD_REQUESTED(id, fn) \
+    wx__DECLARE_EVT1(wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, id, \
+                     wxWebViewEventHandler(fn))
+
 #define EVT_WEBVIEW_NEWWINDOW(id, fn) \
     wx__DECLARE_EVT1(wxEVT_WEBVIEW_NEWWINDOW, id, \
                      wxWebViewEventHandler(fn))
@@ -505,6 +529,14 @@ typedef void (wxEvtHandler::*wxWebViewEventFunction)
 
 #define EVT_WEBVIEW_SCRIPT_RESULT(id, fn) \
     wx__DECLARE_EVT1(wxEVT_WEBVIEW_SCRIPT_RESULT, id, \
+                     wxWebViewEventHandler(fn))
+
+#define EVT_WEBVIEW_PDF_SAVED(id, fn) \
+    wx__DECLARE_EVT1(wxEVT_WEBVIEW_PDF_SAVED, id, \
+                     wxWebViewEventHandler(fn))
+
+#define EVT_WEBVIEW_FAILED(id, fn) \
+    wx__DECLARE_EVT1(wxEVT_WEBVIEW_FAILED, id, \
                      wxWebViewEventHandler(fn))
 
 // old wxEVT_COMMAND_* constants

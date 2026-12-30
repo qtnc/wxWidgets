@@ -12,11 +12,11 @@ class WXDLLIMPEXP_ADV wxDataViewColumn: public wxDataViewColumnBase
 {
 public:
     wxDataViewColumn( const wxString &title, wxDataViewRenderer *renderer,
-                      unsigned int model_column, int width = wxDVC_DEFAULT_WIDTH,
+                      unsigned int model_column, int width = wxCOL_WIDTH_DEFAULT,
                       wxAlignment align = wxALIGN_CENTER,
                       int flags = wxDATAVIEW_COL_RESIZABLE );
     wxDataViewColumn( const wxBitmapBundle &bitmap, wxDataViewRenderer *renderer,
-                      unsigned int model_column, int width = wxDVC_DEFAULT_WIDTH,
+                      unsigned int model_column, int width = wxCOL_WIDTH_DEFAULT,
                       wxAlignment align = wxALIGN_CENTER,
                       int flags = wxDATAVIEW_COL_RESIZABLE );
 
@@ -136,6 +136,9 @@ protected:
 private:
     virtual wxDataViewItem DoGetCurrentItem() const;
     virtual void DoSetCurrentItem(const wxDataViewItem& item);
+
+private:
+    wxDECLARE_CLASS(wxDataViewCtrl);
 };
 
 #endif // _WX_QT_DATAVIEW_H_

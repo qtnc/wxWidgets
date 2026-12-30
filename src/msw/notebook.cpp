@@ -39,9 +39,7 @@
 
 #include "wx/msw/private/darkmode.h"
 
-#if wxUSE_UXTHEME
-    #include "wx/msw/uxtheme.h"
-#endif
+#include "wx/msw/uxtheme.h"
 
 // ----------------------------------------------------------------------------
 // macros
@@ -49,11 +47,6 @@
 
 // check that the page index is valid
 #define IS_VALID_PAGE(nPage) ((nPage) < GetPageCount())
-
-// you can set USE_NOTEBOOK_ANTIFLICKER to 0 for desktop Windows versions too
-// to disable code which results in flicker-less notebook redrawing at the
-// expense of some extra GDI resource consumption
-#define USE_NOTEBOOK_ANTIFLICKER    1
 
 // ----------------------------------------------------------------------------
 // constants
@@ -76,8 +69,6 @@
 // global variables
 // ----------------------------------------------------------------------------
 
-#if USE_NOTEBOOK_ANTIFLICKER
-
 // the pointer to standard spin button wnd proc
 static WXWNDPROC gs_wndprocNotebookSpinBtn = nullptr;
 
@@ -86,8 +77,6 @@ static WXWNDPROC gs_wndprocNotebook = nullptr;
 
 LRESULT APIENTRY
 wxNotebookWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
-
-#endif // USE_NOTEBOOK_ANTIFLICKER
 
 // ----------------------------------------------------------------------------
 // global functions
@@ -123,13 +112,8 @@ wxEND_EVENT_TABLE()
 // common part of all ctors
 void wxNotebook::Init()
 {
-#if wxUSE_UXTHEME
     m_hbrBackground = nullptr;
-#endif // wxUSE_UXTHEME
-
-#if USE_NOTEBOOK_ANTIFLICKER
     m_hasSubclassedUpdown = false;
-#endif // USE_NOTEBOOK_ANTIFLICKER
 }
 
 // default for dynamic class
@@ -164,20 +148,8 @@ bool wxNotebook::Create(wxWindow *parent,
         style |= wxBK_TOP;
     }
 
-#if !wxUSE_UXTHEME
-    // ComCtl32 notebook tabs simply don't work unless they're on top if we
-    // have uxtheme, we can work around it later (after control creation), but
-    // if we have been compiled without uxtheme support, we have to clear those
-    // styles
-    if ( HasTroubleWithNonTopTabs() )
-    {
-        style &= ~(wxBK_BOTTOM | wxBK_LEFT | wxBK_RIGHT);
-    }
-#endif //wxUSE_UXTHEME
-
     LPCTSTR className = WC_TABCONTROL;
 
-#if USE_NOTEBOOK_ANTIFLICKER
     // SysTabCtl32 class has natively CS_HREDRAW and CS_VREDRAW enabled and it
     // causes horrible flicker when resizing notebook, so get rid of it by
     // using a class without these styles (but otherwise identical to it)
@@ -213,7 +185,6 @@ bool wxNotebook::Create(wxWindow *parent,
             className = s_clsNotebook.GetName().c_str();
         }
     }
-#endif // USE_NOTEBOOK_ANTIFLICKER
 
     if ( !CreateControl(parent, id, pos, size, style | wxTAB_TRAVERSAL,
                         wxDefaultValidator, name) )
@@ -226,32 +197,11 @@ bool wxNotebook::Create(wxWindow *parent,
 
     // Inherit parent attributes and, unlike the default, also inherit the
     // parent background colour in order to blend in with its background if
-    // it's set to a non-default value -- or if we're using dark mode, in which
-    // the default colour always needs to be changed.
+    // it's set to a non-default value
     InheritAttributes();
-    if ( !UseBgCol() )
-    {
-        wxColour colBg;
-        if ( parent->InheritsBackgroundColour() )
-        {
-            colBg = parent->GetBackgroundColour();
-        }
-        else if ( wxMSWDarkMode::IsActive() )
-        {
-            colBg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+    if ( !UseBgCol() && parent->InheritsBackgroundColour() )
+        SetBackgroundColour(parent->GetBackgroundColour());
 
-            // We also need to change the foreground in this case to ensure a
-            // good contrast with the dark background.
-            SetForegroundColour(
-                wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT)
-            );
-        }
-
-        if ( colBg.IsOk() )
-            SetBackgroundColour(colBg);
-    }
-
-#if wxUSE_UXTHEME
     if ( HasFlag(wxNB_NOPAGETHEME) ||
             wxSystemOptions::IsFalse(wxT("msw.notebook.themed-background")) )
     {
@@ -278,7 +228,6 @@ bool wxNotebook::Create(wxWindow *parent,
             SetBackgroundColour(GetThemeBackgroundColour());
         }
     }
-#endif // wxUSE_UXTHEME
 
     return true;
 }
@@ -304,6 +253,17 @@ WXDWORD wxNotebook::MSWGetStyle(long style, WXDWORD *exstyle) const
     return tabStyle;
 }
 
+void wxNotebook::MSWSetDarkOrLightMode()
+{
+    wxNotebookBase::MSWSetDarkOrLightMode();
+
+    // Background must always be set, unless there is a custom colour.
+    if ( !m_hasBgCol )
+        m_backgroundColour = GetDefaultAttributes().colBg;
+
+    UpdateBgBrush();
+}
+
 int wxNotebook::MSWGetToolTipMessage() const
 {
     return TCM_GETTOOLTIPS;
@@ -316,10 +276,8 @@ wxNotebook::~wxNotebook()
     // half-destroyed object.
     Unbind(wxEVT_PAINT, &wxNotebook::OnPaint, this);
 
-#if wxUSE_UXTHEME
     if ( m_hbrBackground )
         ::DeleteObject((HBRUSH)m_hbrBackground);
-#endif // wxUSE_UXTHEME
 }
 
 // ----------------------------------------------------------------------------
@@ -388,6 +346,11 @@ void wxNotebook::UpdateSelection(int selNew)
     }
 
     m_selection = selNew;
+
+  // We need to update the tabs after the selection change when drawing
+  // them ourselves, otherwise the previously selected tab is not redrawn.
+  if ( wxMSWDarkMode::IsActive() )
+      Refresh();
 }
 
 int wxNotebook::ChangeSelection(size_t nPage)
@@ -716,9 +679,7 @@ bool wxNotebook::InsertPage(size_t nPage,
     // so the first panel gets the correct themed background
     if ( m_pages.empty() )
     {
-#if wxUSE_UXTHEME
         UpdateBgBrush();
-#endif // wxUSE_UXTHEME
     }
 
     // succeeded: save the pointer to the page
@@ -755,6 +716,7 @@ bool wxNotebook::InsertPage(size_t nPage,
     DoSetSelectionAfterInsertion(nPage, bSelect);
 
     InvalidateBestSize();
+    MSWSubclassSpin();
 
     return true;
 }
@@ -1000,8 +962,6 @@ int wxNotebook::HitTest(const wxPoint& pt, long *flags) const
 // flicker-less notebook redraw
 // ----------------------------------------------------------------------------
 
-#if USE_NOTEBOOK_ANTIFLICKER
-
 // wnd proc for the spin button
 LRESULT APIENTRY
 wxNotebookSpinBtnWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1019,6 +979,24 @@ wxNotebookSpinBtnWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 
     return ::CallWindowProc(CASTWNDPROC gs_wndprocNotebookSpinBtn,
                             hwnd, message, wParam, lParam);
+}
+
+void wxNotebook::MSWSubclassSpin()
+{
+    if ( !m_hasSubclassedUpdown )
+    {
+        // Find the spin button.
+        HWND hwndSpin = FindWindowExA(m_hWnd, nullptr, UPDOWN_CLASSA, nullptr);
+        if ( hwndSpin )
+        {
+            // Subclass the spin button.
+            if ( !gs_wndprocNotebookSpinBtn )
+                gs_wndprocNotebookSpinBtn = wxGetWindowProc(hwndSpin);
+
+            wxSetWindowProc(hwndSpin, wxNotebookSpinBtnWndProc);
+            m_hasSubclassedUpdown = true;
+        }
+    }
 }
 
 LRESULT APIENTRY
@@ -1088,8 +1066,7 @@ ExpandSelectedTab(wxRect& rectTab, wxDirection tabOrient)
 // Note that this function relies on the appropriate pen being selected into
 // the DC and uses the current pen for drawing the tab borders.
 void
-DrawNotebookTab(wxWindow* win,
-                wxDC& dc,
+DrawNotebookTab(wxDC& dc,
                 const wxRect& rectOrig,
                 const wxString& label,
                 const wxBitmap& image,
@@ -1102,7 +1079,7 @@ DrawNotebookTab(wxWindow* win,
     {
         dc.SetClippingRegion(ExpandSelectedTab(rectTab, tabOrient));
 
-        colTab = win->GetBackgroundColour();
+        colTab = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
     }
     else // not the selected tab
     {
@@ -1130,10 +1107,16 @@ DrawNotebookTab(wxWindow* win,
             }
         }
 
+        // Check if mouse is over the tab.
         if ( flags & wxCONTROL_CURRENT )
-            colTab = wxSystemSettings::GetColour(wxSYS_COLOUR_HOTLIGHT);
+        {
+            // Draw background slightly lighter, like Windows 11 Explorer.
+            colTab = dc.GetBackground().GetColour().ChangeLightness(110);
+        }
         else
+        {
             colTab = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW);
+        }
     }
 
     dc.SetBrush(colTab);
@@ -1281,7 +1264,7 @@ void wxNotebook::MSWNotebookPaint()
         if ( n == 0 )
             flags |= wxCONTROL_SPECIAL;
 
-        DrawNotebookTab(this, dc, rect,
+        DrawNotebookTab(dc, rect,
                         GetPageText(n),
                         GetImageBitmapFor(this, GetPageImage(n)),
                         tabOrient,
@@ -1298,40 +1281,41 @@ void wxNotebook::MSWNotebookPaint()
         rectTabArea.SetRight(sizeWindow.x);
     else
         rectTabArea.SetBottom(sizeWindow.y);
-    dc.SetBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE));
+    dc.SetBrush(GetBackgroundColour());
     dc.SetPen(*wxTRANSPARENT_PEN);
     dc.DrawRectangle(rectTabArea);
 
-    // Set colour for tab borders (it's not really the same as menu bar colour,
+    // Set colour for borders (it's not really the same as menu bar colour,
     // but this seems to look acceptable, so use it for now).
     dc.SetPen(wxSystemSettings::GetColour(wxSYS_COLOUR_MENUBAR));
+    dc.SetBrush(*wxTRANSPARENT_BRUSH);
 
-    // Draw the separating line of the tab area.
-    wxPoint ptStart = rectTabArea.GetTopLeft();
-    wxPoint ptEnd = rectTabArea.GetBottomRight();
+    // Draw the body border.
+    wxRect rectBody = GetClientRect();
     switch ( tabOrient )
     {
         case wxTOP:
-            ptStart.y = ptEnd.y;
+            rectBody.y = rectTabArea.height - 1;
+            rectBody.height -= rectBody.y;
             break;
 
         case wxBOTTOM:
-            ptEnd.y = ptStart.y;
+            rectBody.height = rectTabArea.y + 1;
             break;
 
         case wxLEFT:
-            ptStart.x = ptEnd.x;
+            rectBody.x = rectTabArea.width - 1;
+            rectBody.width -= rectBody.x;
             break;
 
         case wxRIGHT:
-            ptEnd.x = ptStart.x;
+            rectBody.width = rectTabArea.x + 1;
             break;
 
         default:
             wxFAIL_MSG("unreachable");
     }
-
-    dc.DrawLine(ptStart, ptEnd);
+    dc.DrawRectangle(rectBody);
 
     // Then draw all the individual tabs.
     for ( size_t n = 0; n < pages; ++n )
@@ -1372,19 +1356,19 @@ void wxNotebook::MSWNotebookPaint()
 
 void wxNotebook::OnPaint(wxPaintEvent& event)
 {
-    // We can rely on the default implementation if we don't have a custom
-    // background colour (note that it is always set when using dark mode).
-    if ( !m_hasBgCol )
-    {
-        event.Skip();
-        return;
-    }
-
     if ( wxMSWDarkMode::IsActive() )
     {
         // We can't use default painting in dark mode, it just doesn't work
         // there, whichever theme we use, so draw everything ourselves.
         MSWNotebookPaint();
+        return;
+    }
+
+    // We can rely on the default implementation if we don't have a custom
+    // background colour.
+    if ( !m_hasBgCol )
+    {
+        event.Skip();
         return;
     }
 
@@ -1469,8 +1453,6 @@ void wxNotebook::OnPaint(wxPaintEvent& event)
     dc.Blit(0, 0, rc.right, rc.bottom, &memdc, 0, 0);
 }
 
-#endif // USE_NOTEBOOK_ANTIFLICKER
-
 // ----------------------------------------------------------------------------
 // wxNotebook callbacks
 // ----------------------------------------------------------------------------
@@ -1545,10 +1527,8 @@ void wxNotebook::OnSize(wxSizeEvent& event)
         InvalidateBestSize();
     }
 
-#if wxUSE_UXTHEME
     // background bitmap size has changed, update the brush using it too
     UpdateBgBrush();
-#endif // wxUSE_UXTHEME
 
     (void)TabCtrl_AdjustRect(GetHwnd(), false, &rc);
 
@@ -1573,33 +1553,7 @@ void wxNotebook::OnSize(wxSizeEvent& event)
                     false);
     }
 
-#if USE_NOTEBOOK_ANTIFLICKER
-    // subclass the spin control used by the notebook to scroll pages to
-    // prevent it from flickering on resize
-    if ( !m_hasSubclassedUpdown )
-    {
-        // iterate over all child windows to find spin button
-        for ( HWND child = ::GetWindow(GetHwnd(), GW_CHILD);
-              child;
-              child = ::GetWindow(child, GW_HWNDNEXT) )
-        {
-            wxWindow *childWindow = wxFindWinFromHandle((WXHWND)child);
-
-            // see if it exists, if no wxWindow found then assume it's the spin
-            // btn
-            if ( !childWindow )
-            {
-                // subclass the spin button to override WM_ERASEBKGND
-                if ( !gs_wndprocNotebookSpinBtn )
-                    gs_wndprocNotebookSpinBtn = wxGetWindowProc(child);
-
-                wxSetWindowProc(child, wxNotebookSpinBtnWndProc);
-                m_hasSubclassedUpdown = true;
-                break;
-            }
-        }
-    }
-#endif // USE_NOTEBOOK_ANTIFLICKER
+    MSWSubclassSpin();
 
     event.Skip();
 }
@@ -1669,7 +1623,30 @@ void wxNotebook::OnNavigationKey(wxNavigationKeyEvent& event)
                 wxWindow *page = m_pages[m_selection];
                 if ( !page->HandleWindowEvent(event) )
                 {
-                    page->SetFocus();
+                    if ( page->CanAcceptFocusFromKeyboard() )
+                    {
+                        page->SetFocus();
+                    }
+                    else if ( isFromSelf )
+                    {
+                        // there is nothing to focus in this page, e.g. it
+                        // contains only static controls, so go to the next
+                        // control after the notebook, if there is any
+                        event.SetCurrentFocus(this);
+                        parent->HandleWindowEvent(event);
+                    }
+                    else
+                    {
+                        // coming backwards from outside, as above, but the
+                        // notebook itself is the first control
+                        SetFocus();
+                    }
+
+                    // the page has skipped the event, but we did handle it
+                    // and must not let IsDialogMessage() handle it too, as it
+                    // would move the focus to the (possibly hidden) native
+                    // up-down control of the tab control and get stuck there
+                    event.Skip(false);
                 }
                 //else: page manages focus inside it itself
             }
@@ -1708,22 +1685,16 @@ bool wxNotebook::SetBackgroundColour(const wxColour& colour)
     if ( !wxNotebookBase::SetBackgroundColour(colour) )
         return false;
 
-#if wxUSE_UXTHEME
     UpdateBgBrush();
-#endif // wxUSE_UXTHEME
 
-#if USE_NOTEBOOK_ANTIFLICKER
     Unbind(wxEVT_ERASE_BACKGROUND, &wxNotebook::OnEraseBackground, this);
     if ( m_hasBgCol || !wxUxThemeIsActive() )
     {
         Bind(wxEVT_ERASE_BACKGROUND, &wxNotebook::OnEraseBackground, this);
     }
-#endif // USE_NOTEBOOK_ANTIFLICKER
 
     return true;
 }
-
-#if wxUSE_UXTHEME
 
 WXHBRUSH wxNotebook::QueryBgBitmap()
 {
@@ -1732,7 +1703,7 @@ WXHBRUSH wxNotebook::QueryBgBitmap()
     if ( ::IsRectEmpty(&rc) )
         return 0;
 
-    wxUxThemeHandle theme(this, L"TAB");
+    wxUxThemeHandle theme(this, L"TAB", L"DarkMode::ItemsView");
     if ( !theme )
         return 0;
 
@@ -1811,7 +1782,7 @@ bool wxNotebook::MSWPrintChild(WXHDC hDC, wxWindow *child)
     }
     else // No solid background colour, try to use themed background.
     {
-        wxUxThemeHandle theme(child, L"TAB");
+        wxUxThemeHandle theme(child, L"TAB", L"DarkMode::ItemsView");
         if ( theme )
         {
             // we have the content area (page size), but we need to draw all of the
@@ -1834,8 +1805,6 @@ bool wxNotebook::MSWPrintChild(WXHDC hDC, wxWindow *child)
     return wxNotebookBase::MSWPrintChild(hDC, child);
 }
 
-#endif // wxUSE_UXTHEME
-
 // Windows only: attempts to get colour for UX theme page background
 wxColour wxNotebook::GetThemeBackgroundColour() const
 {
@@ -1847,7 +1816,6 @@ wxColour wxNotebook::GetThemeBackgroundColour() const
         return GetBackgroundColour();
     }
 
-#if wxUSE_UXTHEME
     if (wxUxThemeIsActive())
     {
         wxUxThemeHandle hTheme(this, L"TAB");
@@ -1868,7 +1836,6 @@ wxColour wxNotebook::GetThemeBackgroundColour() const
                 return colour;
         }
     }
-#endif // wxUSE_UXTHEME
 
     return GetBackgroundColour();
 }
@@ -1935,14 +1902,7 @@ bool wxNotebook::MSWOnNotify(int idCtrl, WXLPARAM lParam, WXLPARAM* result)
   // Change the selection before generating the event as its handler should
   // already see the new page selected.
   if ( hdr->code == TCN_SELCHANGE )
-  {
       UpdateSelection(event.GetSelection());
-
-      // We need to update the tabs after the selection change when drawing
-      // them ourselves, otherwise the previously selected tab is not redrawn.
-      if ( wxMSWDarkMode::IsActive() )
-          Refresh();
-  }
 
   bool processed = HandleWindowEvent(event);
   *result = !event.IsAllowed();

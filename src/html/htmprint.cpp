@@ -4,6 +4,7 @@
 // Author:      Vaclav Slavik
 // Created:     25/09/99
 // Copyright:   (c) Vaclav Slavik, 1999
+//              (c) 2026 wxWidgets development team
 // Licence:     wxWindows licence
 /////////////////////////////////////////////////////////////////////////////
 
@@ -64,6 +65,8 @@
 //--------------------------------------------------------------------------------
 
 
+wxIMPLEMENT_CLASS(wxHtmlDCRenderer, wxObject);
+
 wxHtmlDCRenderer::wxHtmlDCRenderer() : wxObject()
 {
     m_DC = nullptr;
@@ -111,6 +114,10 @@ void wxHtmlDCRenderer::SetHtmlText(const wxString& html, const wxString& basepat
 
     wxHtmlContainerCell* const cell = (wxHtmlContainerCell*) m_Parser.Parse(html);
     wxCHECK_RET( cell, "Failed to parse HTML" );
+
+    const wxColour bg = m_Parser.GetActualBackgroundColor();
+    if ( bg.IsOk() )
+        cell->SetBackgroundColour(bg);
 
     DoSetHtmlCell(cell);
 
@@ -187,8 +194,15 @@ void wxHtmlDCRenderer::Render(int x, int y, int from, int to)
     wxHtmlRenderingInfo rinfo;
     wxDefaultHtmlRenderingStyle rstyle;
     rinfo.SetStyle(&rstyle);
-    m_DC->SetBrush(*wxWHITE_BRUSH);
     wxDCClipper clip(*m_DC, x, y, m_Width, hght);
+    {
+        wxColour bg = m_Cells->GetBackgroundColour();
+        if ( !bg.IsOk() )
+            bg = *wxWHITE;
+        wxDCBrushChanger brushChanger(*m_DC, wxBrush(bg));
+        wxDCPenChanger penChanger(*m_DC, *wxTRANSPARENT_PEN);
+        m_DC->DrawRectangle(x, y, m_Width, hght);
+    }
     m_Cells->Draw(*m_DC,
                   x, (y - from),
                   y, y + hght,
@@ -211,6 +225,8 @@ int wxHtmlDCRenderer::GetTotalHeight() const
 //--------------------------------------------------------------------------------
 
 
+wxIMPLEMENT_CLASS(wxHtmlPrintout, wxPrintout);
+
 wxVector<wxHtmlFilter*> wxHtmlPrintout::m_Filters;
 
 wxHtmlPrintout::wxHtmlPrintout(const wxString& title) : wxPrintout(title)
@@ -225,8 +241,8 @@ wxHtmlPrintout::wxHtmlPrintout(const wxString& title) : wxPrintout(title)
 
 void wxHtmlPrintout::CleanUpStatics()
 {
-    for ( size_t n = 0; n < m_Filters.size(); ++n )
-        delete m_Filters[n];
+    for ( auto* filter : m_Filters )
+        delete filter;
 
     m_Filters.clear();
 }
@@ -450,9 +466,8 @@ void wxHtmlPrintout::SetHtmlFile(const wxString& htmlfile)
     wxHtmlFilterHTML defaultFilter;
     wxString doc;
 
-    for ( size_t n = 0; n < m_Filters.size(); ++n )
+    for ( auto* h : m_Filters )
     {
-        wxHtmlFilter* const h = m_Filters[n];
         if (h->CanRead(*ff))
         {
             doc = h->ReadFile(*ff);
@@ -545,12 +560,16 @@ void wxHtmlPrintout::RenderPage(wxDC *dc, int page)
     if (!m_Headers[page % 2].empty())
     {
         m_RendererHdr.SetHtmlText(TranslateHeader(m_Headers[page % 2], page));
-        m_RendererHdr.Render((int) (ppmm_h * m_MarginLeft), (int) (ppmm_v * m_MarginTop));
+        m_RendererHdr.Render((int) (ppmm_h * m_MarginLeft),
+                             (int) (ppmm_v * m_MarginTop),
+                             0, m_HeaderHeight);
     }
     if (!m_Footers[page % 2].empty())
     {
         m_RendererHdr.SetHtmlText(TranslateHeader(m_Footers[page % 2], page));
-        m_RendererHdr.Render((int) (ppmm_h * m_MarginLeft), (int) (pageHeight - ppmm_v * m_MarginBottom - m_FooterHeight));
+        m_RendererHdr.Render((int) (ppmm_h * m_MarginLeft),
+                             (int) (pageHeight - ppmm_v * m_MarginBottom - m_FooterHeight),
+                             0, m_FooterHeight);
     }
 }
 
@@ -624,6 +643,8 @@ void wxHtmlPrintout::SetStandardFonts(int size,
 // wxHtmlEasyPrinting
 //----------------------------------------------------------------------------
 
+
+wxIMPLEMENT_CLASS(wxHtmlEasyPrinting, wxObject);
 
 wxHtmlEasyPrinting::wxHtmlEasyPrinting(const wxString& name, wxWindow *parentWindow)
 {

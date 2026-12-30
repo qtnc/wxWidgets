@@ -18,6 +18,7 @@
 #include "wx/webview.h"
 
 class wxWebViewEdgeImpl;
+struct ICoreWebView2PrintSettings;
 
 class WXDLLIMPEXP_WEBVIEW wxWebViewEdge : public wxWebView
 {
@@ -29,21 +30,21 @@ public:
 
     wxWebViewEdge(wxWindow* parent,
         wxWindowID id,
-        const wxString& url = wxWebViewDefaultURLStr,
+        const wxString& url = wxASCII_STR(wxWebViewDefaultURLStr),
         const wxPoint& pos = wxDefaultPosition,
         const wxSize& size = wxDefaultSize,
         long style = 0,
-        const wxString& name = wxWebViewNameStr);
+        const wxString& name = wxASCII_STR(wxWebViewNameStr));
 
     ~wxWebViewEdge();
 
     bool Create(wxWindow* parent,
         wxWindowID id,
-        const wxString& url = wxWebViewDefaultURLStr,
+        const wxString& url = wxASCII_STR(wxWebViewDefaultURLStr),
         const wxPoint& pos = wxDefaultPosition,
         const wxSize& size = wxDefaultSize,
         long style = 0,
-        const wxString& name = wxWebViewNameStr) override;
+        const wxString& name = wxASCII_STR(wxWebViewNameStr)) override;
 
     virtual void LoadURL(const wxString& url) override;
     virtual void LoadHistoryItem(wxSharedPtr<wxWebViewHistoryItem> item) override;
@@ -71,6 +72,11 @@ public:
 #if wxUSE_PRINTING_ARCHITECTURE
     virtual void Print(const wxPrintData& printData, int flags = wxWEBVIEW_PRINT_HIDE_HEADER_FOOTER) override;
     using wxWebView::Print;
+#endif
+
+    virtual bool PrintToPDF(const wxString& filePath) override;
+#if wxUSE_PRINTING_ARCHITECTURE
+    virtual bool PrintToPDF(const wxString& filePath, const wxPrintData& printData) override;
 #endif
 
     virtual float GetZoomFactor() const override;
@@ -101,8 +107,10 @@ public:
 
     virtual bool SetProxy(const wxString& proxy) override;
 
+#if wxUSE_DATETIME
     virtual bool ClearBrowsingData(int types = wxWEBVIEW_BROWSING_DATA_ALL,
                                    wxDateTime since = {}) override;
+#endif // wxUSE_DATETIME
 
     virtual bool RunScript(const wxString& javascript, wxString* output = nullptr) const override;
     virtual void RunScriptAsync(const wxString& javascript, void* clientData = nullptr) const override;
@@ -124,11 +132,15 @@ protected:
 private:
     wxWebViewEdgeImpl* m_impl;
 
+    bool DoCallPrintToPdf(const wxString& filePath, ICoreWebView2PrintSettings* printSettings);
+
     void OnSize(wxSizeEvent& event);
 
     void OnSetFocus(wxFocusEvent& event);
 
     void OnTopLevelParentIconized(wxIconizeEvent& event);
+
+    void OnShow(wxShowEvent& event);
 
     wxDECLARE_DYNAMIC_CLASS(wxWebViewEdge);
 
@@ -142,11 +154,11 @@ public:
     virtual wxWebView* CreateWithConfig(const wxWebViewConfiguration& config) override;
     virtual wxWebView* Create(wxWindow* parent,
         wxWindowID id,
-        const wxString& url = wxWebViewDefaultURLStr,
+        const wxString& url = wxASCII_STR(wxWebViewDefaultURLStr),
         const wxPoint& pos = wxDefaultPosition,
         const wxSize& size = wxDefaultSize,
         long style = 0,
-        const wxString& name = wxWebViewNameStr) override
+        const wxString& name = wxASCII_STR(wxWebViewNameStr)) override
     {
         return new wxWebViewEdge(parent, id, url, pos, size, style, name);
     }

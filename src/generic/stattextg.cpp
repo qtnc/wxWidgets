@@ -72,14 +72,24 @@ void wxGenericStaticText::OnPaint(wxPaintEvent& WXUNUSED(event))
     wxRect rect = GetClientRect();
     if ( !IsEnabled() )
     {
-        // draw shadow of the text
-        dc.SetTextForeground(
-                       wxSystemSettings::GetColour(wxSYS_COLOUR_BTNHIGHLIGHT));
-        wxRect rectShadow = rect;
-        rectShadow.Offset(1, 1);
-        DoDrawLabel(dc, rectShadow);
-        dc.SetTextForeground(
-                       wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW));
+        // 3D shadow colours don't make sense in dark mode which has "flat"
+        // appearance, so use just a single "disabled" colour in it instead.
+        if ( wxSystemSettings::GetAppearance().IsDark() )
+        {
+            dc.SetTextForeground(
+                wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+        }
+        else
+        {
+            // draw shadow of the text
+            dc.SetTextForeground(
+                wxSystemSettings::GetColour(wxSYS_COLOUR_BTNHIGHLIGHT));
+            wxRect rectShadow = rect;
+            rectShadow.Offset(1, 1);
+            DoDrawLabel(dc, rectShadow);
+            dc.SetTextForeground(
+                wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW));
+        }
     }
     DoDrawLabel(dc, rect);
 }
@@ -99,6 +109,11 @@ wxSize wxGenericStaticText::DoGetBestClientSize() const
 
 void wxGenericStaticText::SetLabel(const wxString& label)
 {
+    // Don't return early if the label doesn't change, unlike in the native
+    // implementations, as we still need to reset the markup below, but do call
+    // this function to reset the wrapping state if it does.
+    UpdateLabelOrig(label);
+
     wxControl::SetLabel(label);
     WXSetVisibleLabel(GetEllipsizedLabel());
 

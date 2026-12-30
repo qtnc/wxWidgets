@@ -28,7 +28,8 @@ How to install binaries depends on your platform:
   applications using wxWidgets you may need to install the "development"
   packages and not just the libraries needed for running the applications using
   wxWidgets. For example, under Debian and Debian-derived systems such as
-  Ubuntu, you need to run `apt get libwxgtkX.Y-dev`.
+  Ubuntu, you need to run `apt get libwxgtkX.Y-dev`, while under openSUSE
+  `zypper install wxGTK3-X_Y-devel` can be used.
 
 - For macOS, wxWidgets is available in third-party package managers such as
   [brew][] or [MacPorts][], and you can install them in the usual way.
@@ -207,7 +208,7 @@ project, there are several things you must do.
 
 - Enable the usage of environment variables in xcode:<br>
   `defaults write com.apple.dt.Xcode UseSanitizedBuildSystemEnvironment -bool NO`
-- Set the variables for use with the launch agent (application to OSX 10.10
+- Set the variables for use with the launch agent (applicable to macOS 10.10
 and up)
 
 ~~~{xml}

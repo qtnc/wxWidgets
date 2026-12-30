@@ -87,13 +87,20 @@ public:
 
     void* GetXVisualInfo() const;
 
+    // Return the ID of the X visual the window must use to be compatible with
+    // the chosen configuration, or 0 if it is unknown.
+    //
+    // Should be only called when using X11 (whether with GLX or EGL).
+    unsigned long GetXVisualID() const;
+
 protected:
     wxGLCanvasUnix();
 
     bool InitVisual(const wxGLAttributes& dispAttrs);
 
-    // This is only called by wxGTK but defined in any case.
+    // These functions are currently only called by wxGTK but always defined.
     void CallOnRealized();
+    void CallOnUnrealized();
 
 private:
     std::unique_ptr<wxGLCanvasUnixImpl> m_impl;
@@ -113,7 +120,7 @@ public:
 
     virtual bool InitGLVisual(const int *attribList) override;
 
-    virtual void* GetXVisualInfo();
+    virtual void* GetXVisualInfo() override;
 
     // and override this wxApp method to clean up
     virtual int OnExit() override;

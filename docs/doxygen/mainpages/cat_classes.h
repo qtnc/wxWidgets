@@ -136,7 +136,7 @@ Controls that are not static can have wxValidator associated with them.
 @li wxStaticBox: A static, or group box for visually grouping related controls
 @li wxScrollBar: Scrollbar control
 @li wxSearchCtrl: A text input control used to initiate a search
-@li wxSpinButton: A spin or `up-down' control
+@li wxSpinButton: A spin or 'up-down' control
 @li wxSpinCtrl: A spin control - i.e. spin button and text control displaying
     an integer
 @li wxSpinCtrlDouble: A spin control - i.e. spin button and text control displaying
@@ -180,6 +180,7 @@ or directory, font or colour, ...) directly from the window containing them.
 @li wxFilePickerCtrl: A control which allows the user to choose a file
 @li wxFontPickerCtrl: A control which allows the user to choose a font
 @li wxDatePickerCtrl: Small date picker control
+@li wxTimePickerCtrl: Small time picker control
 
 
 
@@ -379,12 +380,12 @@ Related Overviews: @ref overview_events
 @li wxCalendarEvent: Used with wxCalendarCtrl
 @li wxCalculateLayoutEvent: Used to calculate window layout
 @li wxChildFocusEvent: A child window focus event
-@li wxClipboardTextEvent: A clipboard copy/cut/paste treebook event event
+@li wxClipboardTextEvent: A clipboard copy/cut/paste event
 @li wxCloseEvent: A close window or end session event
 @li wxCommandEvent: An event from a variety of standard controls
 @li wxContextMenuEvent: An event generated when the user issues a context menu
     command
-@li wxDateEvent: Used with wxDatePickerCtrl
+@li wxDateEvent: Used with wxDatePickerCtrl and wxTimePickerCtrl
 @li wxDialUpEvent: Event send by wxDialUpManager
 @li wxDropFilesEvent: A drop files event
 @li wxEraseEvent: An erase background event
@@ -830,4 +831,3 @@ Related overview: @ref overview_ipc
 @li wxSingleInstanceChecker: Check that only single program instance is running
 
 */
-

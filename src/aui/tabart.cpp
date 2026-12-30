@@ -36,30 +36,14 @@
 #endif
 
 #include "wx/private/aui.h"
+#include "wx/private/colour.h"
 
 // -- GUI helper classes and functions --
 
 // these functions live in dockart.cpp -- they'll eventually
 // be moved to a new utility cpp file
 
-float wxAuiGetColourContrast(const wxColour& c1, const wxColour& c2);
-
 wxString wxAuiChopText(wxDC& dc, const wxString& text, int max_size);
-
-// Check if the given colour has sufficient contrast ratio (4.5 recommended)
-// with the background and replace it with either white or black if it doesn't.
-// (based on https://www.w3.org/TR/UNDERSTANDING-WCAG20/visual-audio-contrast7.html)
-static void
-wxAuiEnsureSufficientContrast(wxColour* fg, const wxColour& bg)
-{
-    // No need to change the colour if it has sufficient contrast.
-    if ( wxAuiGetColourContrast(*fg, bg) >= 4.5f )
-        return;
-
-    // Otherwise pick the colour that provides better contrast.
-    *fg = wxAuiGetColourContrast(*wxWHITE, bg)
-          > wxAuiGetColourContrast(*wxBLACK, bg) ? *wxWHITE : *wxBLACK;
-}
 
 // Create a "disabled" version of the given colour by adjusting its lightness
 // in the direction depending on the theme.
@@ -135,6 +119,12 @@ static const unsigned char unpin_bitmap_data[] = {
    0xbf, 0xef, 0x87, 0xef, 0x3f, 0xe0, 0x3f, 0xe0, 0xbf, 0xff, 0xff, 0xff,
    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 #endif // wxHAS_SVG/!wxHAS_SVG
+
+wxIMPLEMENT_ABSTRACT_CLASS(wxAuiTabArt, wxObject);
+wxIMPLEMENT_ABSTRACT_CLASS(wxAuiTabArtBase, wxAuiTabArt);
+wxIMPLEMENT_CLASS(wxAuiFlatTabArt, wxAuiTabArtBase);
+wxIMPLEMENT_CLASS(wxAuiGenericTabArt, wxAuiTabArtBase);
+wxIMPLEMENT_CLASS(wxAuiSimpleTabArt, wxAuiTabArtBase);
 
 // wxAuiTabArt implementation
 
@@ -1017,7 +1007,7 @@ int wxAuiGenericTabArt::DrawPageTab(
                                  wxAuiNotebookPage& page,
                                  const wxRect& in_rect)
 {
-    wxCoord normal_textx, normal_texty;
+    wxCoord normal_texty;
     wxCoord selected_textx, selected_texty;
     wxCoord texty;
 
@@ -1030,7 +1020,7 @@ int wxAuiGenericTabArt::DrawPageTab(
     dc.GetTextExtent(caption, &selected_textx, &selected_texty);
 
     dc.SetFont(m_normalFont);
-    dc.GetTextExtent(caption, &normal_textx, &normal_texty);
+    dc.GetTextExtent(caption, nullptr, &normal_texty);
 
     // figure out the size of the tab
     int xExtent = 0;
@@ -1263,7 +1253,7 @@ int wxAuiGenericTabArt::DrawPageTab(
     // draw tab text
     wxColor font_color = wxSystemSettings::GetColour(
         page.active ? wxSYS_COLOUR_CAPTIONTEXT : wxSYS_COLOUR_INACTIVECAPTIONTEXT);
-    wxAuiEnsureSufficientContrast(&font_color, back_color);
+    wxEnsureSufficientContrast(&font_color, back_color);
     dc.SetTextForeground(font_color);
     dc.DrawText(draw_text,
                 text_offset,
@@ -1316,12 +1306,12 @@ wxSize wxAuiGenericTabArt::GetPageTabSize(
                                       const wxAuiNotebookPage& page,
                                       int* x_extent)
 {
-    wxCoord measured_textx, measured_texty, tmp;
+    wxCoord measured_textx, measured_texty;
 
     dc.SetFont(m_measuringFont);
-    dc.GetTextExtent(page.caption, &measured_textx, &measured_texty);
+    dc.GetTextExtent(page.caption, &measured_textx, nullptr);
 
-    dc.GetTextExtent(wxT("ABCDEFXj"), &tmp, &measured_texty);
+    dc.GetTextExtent(wxT("ABCDEFXj"), nullptr, &measured_texty);
 
     // add padding around the text
     wxCoord tab_width = measured_textx;
@@ -1617,7 +1607,7 @@ void wxAuiSimpleTabArt::DrawTab(wxDC& dc,
     wxColor back_color = dc.GetBrush().GetColour();
     wxColor font_color = wxSystemSettings::GetColour(
         page.active ? wxSYS_COLOUR_CAPTIONTEXT : wxSYS_COLOUR_INACTIVECAPTIONTEXT);
-    wxAuiEnsureSufficientContrast(&font_color, back_color);
+    wxEnsureSufficientContrast(&font_color, back_color);
     dc.SetTextForeground(font_color);
 
     const auto textY = tab_y + (tab_height - texty) / 2 + 1;

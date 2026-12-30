@@ -12,6 +12,8 @@
 #ifndef WX_PRECOMP
 #include "wx/object.h"
 #include "wx/math.h"
+#include "wx/intl.h"
+#include "wx/log.h"
 #endif
 
 #if wxOSX_USE_COCOA_OR_CARBON
@@ -222,6 +224,7 @@ WXImage  wxOSXGetImageFromCGImage( CGImageRef image, double scaleFactor, bool is
     [newImage autorelease];
     return( newImage );
 #else
+    wxUnusedVar(isTemplate);
     return  [UIImage imageWithCGImage:image scale:scaleFactor orientation:UIImageOrientationUp];
 #endif
 }
@@ -255,6 +258,8 @@ CGImageRef WXDLLIMPEXP_CORE wxOSXGetCGImageFromImage( WXImage nsimage, CGRect* r
                                context:[NSGraphicsContext graphicsContextWithCGContext:cg flipped:YES]
                                         hints:nil];
 #else
+    wxUnusedVar(r);
+    wxUnusedVar(cg);
     return [nsimage CGImage];
 #endif
 }
@@ -693,5 +698,32 @@ wxOSXEffectiveAppearanceSetter::~wxOSXEffectiveAppearanceSetter()
         NSAppearance.currentAppearance = (NSAppearance*) formerAppearance;
 #endif
 }
+
+#ifdef __WXDARWIN_OSX__
+
+// Move file or directory to macOS Trash using NSFileManager.
+bool wxMoveToTrash(const wxString& path)
+{
+    wxCFStringRef cfPath(path);
+    NSURL *fileURL = [NSURL fileURLWithPath:cfPath.AsNSString()];
+    if ( fileURL == nil )
+        return false;
+
+    NSError *error = nil;
+    BOOL ok = [[NSFileManager defaultManager] trashItemAtURL:fileURL
+                                            resultingItemURL:nil
+                                                       error:&error];
+    if ( !ok )
+    {
+        wxLogError(_("'%s' couldn't be moved to trash: %s"),
+                   path,
+                   error ? wxCFStringRef::AsString([error localizedDescription])
+                         : _("unknown error"));
+    }
+
+    return ok;
+}
+
+#endif // __WXDARWIN_OSX__
 
 #endif

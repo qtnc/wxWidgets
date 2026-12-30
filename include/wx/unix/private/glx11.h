@@ -51,10 +51,13 @@ public:
     virtual int GetSwapInterval() const override;
 
     virtual void OnRealized() override { /* nothing to do here for GLX */ }
+    virtual void OnUnrealized() override { /* nothing to do here for GLX */ }
 
     virtual bool HasWindow() const override;
 
     virtual void* GetXVisualInfo() const override { return m_vi; }
+    virtual unsigned long GetXVisualID() const override
+        { return m_vi ? m_vi->visualid : 0; }
 
     GLXFBConfig *GetGLXFBConfig() const { return m_fbc; }
 

@@ -53,7 +53,12 @@
     #include "wx/msw/missing.h"
 #endif
 
+#ifdef __MINGW32__
+    #include <map>
+#endif
+
 #include <memory>
+#include <unordered_set>
 
 // ----------------------------------------------------------------------------
 // simple types
@@ -99,8 +104,8 @@ void LogTraceArray(const char *prefix, const wxVector<wxString>& arr)
 void LogTraceLargeArray(const wxString& prefix, const wxArrayString& arr)
 {
     wxLogTrace(TRACE_I18N, "%s:", prefix);
-    for ( wxArrayString::const_iterator i = arr.begin(); i != arr.end(); ++i )
-        wxLogTrace(TRACE_I18N, "    %s", *i);
+    for ( const auto& str : arr )
+        wxLogTrace(TRACE_I18N, "    %s", str);
 }
 
 #else // !wxUSE_LOG_TRACE
@@ -867,9 +872,12 @@ private:
     {
         const wxMsgTableEntry * const ent = pTable + n;
 
-        // this check could fail for a corrupt message catalog
-        size_t32 ofsString = Swap(ent->ofsString);
-        if ( ofsString + Swap(ent->nLen) > m_data.length())
+        // These checks could fail for a corrupt message catalog: the string
+        // must be inside the data and must be followed by a NUL, which is not
+        // counted in its length, as the callers use it as a C string.
+        const wxULongLong_t ofsString = Swap(ent->ofsString);
+        const wxULongLong_t ofsEnd = ofsString + Swap(ent->nLen);
+        if ( ofsEnd >= m_data.length() || m_data.data()[ofsEnd] != '\0' )
         {
             return nullptr;
         }
@@ -958,19 +966,48 @@ bool wxMsgCatalogFile::LoadData(const DataBuffer& data,
 
     // initialize
     m_numStrings  = Swap(pHeader->numStrings);
+
+    // The header gives the offsets of the two string tables and the number of
+    // entries in each of them, but all of these come from the untrusted file
+    // and were not checked at all, so a corrupt catalog could make us read the
+    // table entries (and, via StringAtOfs(), the strings they point at) from
+    // outside the catalog data. Verify that both tables are entirely contained
+    // in the data before using them, doing all the arithmetic in 64 bits so
+    // that neither the multiplication nor the addition involving the 32-bit
+    // header fields can overflow.
+    const wxULongLong_t ofsOrigTable = Swap(pHeader->ofsOrigTable);
+    const wxULongLong_t ofsTransTable = Swap(pHeader->ofsTransTable);
+    const wxULongLong_t tableSize =
+        static_cast<wxULongLong_t>(m_numStrings) * sizeof(wxMsgTableEntry);
+    if ( ofsOrigTable + tableSize > m_data.length() ||
+         ofsTransTable + tableSize > m_data.length() )
+    {
+        wxLogWarning(_("Invalid message catalog."));
+        return false;
+    }
+
     m_pOrigTable  = reinterpret_cast<const wxMsgTableEntry*>(data.data() +
-                    Swap(pHeader->ofsOrigTable));
+                    ofsOrigTable);
     m_pTransTable = reinterpret_cast<const wxMsgTableEntry*>(data.data() +
-                    Swap(pHeader->ofsTransTable));
+                    ofsTransTable);
 
     // now parse catalog's header and try to extract catalog charset and
-    // plural forms formula from it:
+    // plural forms formula from it, if we have at least one string: the header
+    // is stored as the (first) entry with an empty original string, so don't
+    // access it if the catalog is empty, as the table may then be empty too.
 
-    const char* headerData = StringAtOfs(m_pOrigTable, 0);
+    const char* headerData = m_numStrings ? StringAtOfs(m_pOrigTable, 0)
+                                          : nullptr;
     if ( headerData && headerData[0] == '\0' )
     {
-        // Extract the charset:
         const char * const header = StringAtOfs(m_pTransTable, 0);
+        if ( !header )
+        {
+            wxLogWarning(_("Invalid message catalog."));
+            return false;
+        }
+
+        // Extract the charset:
         const char *
             cset = strstr(header, "Content-Type: text/plain; charset=");
         if ( cset )
@@ -1426,16 +1463,15 @@ wxString wxTranslations::DoGetBestAvailableTranslation(const wxString& domain, c
                    m_lang, domain);
 
         wxString lang;
-        if ( available.Index(m_lang) != wxNOT_FOUND )
-        {
-            lang = m_lang;
-        }
-        else
+        int index = available.Index(m_lang, /*bCase=*/false);
+        if ( index == wxNOT_FOUND )
         {
             const wxString baselang = m_lang.BeforeFirst('_');
-            if ( baselang != m_lang && available.Index(baselang) != wxNOT_FOUND )
-                lang = baselang;
+            if ( baselang != m_lang )
+                index = available.Index(baselang, /*bCase=*/false);
         }
+        if ( index != wxNOT_FOUND )
+            lang = available[index];
 
         if ( lang.empty() )
             wxLogTrace(TRACE_I18N, " => no available translations found");
@@ -1449,6 +1485,105 @@ wxString wxTranslations::DoGetBestAvailableTranslation(const wxString& domain, c
     wxLogTrace(TRACE_I18N, " => using language '%s'", lang);
     return lang;
 }
+
+namespace
+{
+
+// We use this container to store all strings known not to have translations.
+// It is thread-specific to avoid using mutexes for every untranslated string
+// access.
+using UntranslatedStrings = std::unordered_set<wxString>;
+
+}
+
+/*
+    As of October 2025, MinGW still has a long-standing bug in its thread_local
+    variables implementation: their memory is de-allocated *before* their
+    destructor is called, see https://github.com/msys2/MINGW-packages/issues/2519
+
+    The UntranslatedStringHolder class works around this issue, by storing data
+    in global variables outside of this class and only relying on the dtor to
+    be executed when any thread (not necessarily created by wxWidgets) exits to
+    ensure that we always perform the required cleanup.
+
+    thread_local seems to work correctly in MSYS2 MinGW as of May 2026,
+    see https://www.msys2.org/news/#2026-05-11-native-thread-local-storage-tls-with-gcc-16
+    Around that same time the major version was incremented to 15, so use that
+    to check if thread_local can be used.
+ */
+#if defined(__MINGW32__) && \
+    (!defined(__MINGW64_VERSION_MAJOR) || __MINGW64_VERSION_MAJOR < 15)
+
+namespace
+{
+
+class UntranslatedStringHolder
+{
+private:
+    DWORD m_flsIndex = ::FlsAlloc(&UntranslatedStringHolder::FlsCleanup);
+
+    static void WINAPI FlsCleanup(PVOID lpFlsData)
+    {
+        delete static_cast<UntranslatedStrings*>(lpFlsData);
+    }
+
+public:
+    UntranslatedStringHolder() = default;
+
+    const wxString& get(const wxString& str)
+    {
+        static const wxString emptyString;
+
+        if ( m_flsIndex == FLS_OUT_OF_INDEXES )
+            return emptyString;
+
+        UntranslatedStrings*
+            data = static_cast<UntranslatedStrings*>(::FlsGetValue(m_flsIndex));
+
+        if ( data == nullptr )
+        {
+            data = new UntranslatedStrings();
+
+            ::FlsSetValue(m_flsIndex, data);
+        }
+
+        return *data->insert(str).first;
+    }
+
+    ~UntranslatedStringHolder()
+    {
+        if ( m_flsIndex != FLS_OUT_OF_INDEXES )
+        {
+            ::FlsFree(m_flsIndex);
+        }
+    }
+
+    wxDECLARE_NO_COPY_CLASS(UntranslatedStringHolder);
+};
+
+} // Anonymous namespace
+
+
+/* static */
+const wxString& wxTranslations::GetUntranslatedString(const wxString& str)
+{
+    static UntranslatedStringHolder wxPerThreadStrings;
+    return wxPerThreadStrings.get(str);
+}
+
+#else // !__MINGW32__
+
+// When not using (old) MinGW, thread_local variables work correctly so just
+// use them directly.
+
+/* static */
+const wxString& wxTranslations::GetUntranslatedString(const wxString& str)
+{
+    thread_local UntranslatedStrings wxPerThreadStrings;
+    return *wxPerThreadStrings.insert(str).first;
+}
+
+#endif // __MINGW32__ // !__MINGW32__
 
 const wxString *wxTranslations::GetTranslatedString(const wxString& origString,
                                                     const wxString& domain,
@@ -1665,11 +1800,9 @@ wxString GetFullSearchPath(const wxString& lang)
 
     const wxArrayString prefixes = GetSearchPrefixes();
 
-    for ( wxArrayString::const_iterator i = prefixes.begin();
-          i != prefixes.end();
-          ++i )
+    for ( const auto& prefix : prefixes )
     {
-        const wxString p = GetMsgCatalogSubdirs(*i, lang);
+        const wxString p = GetMsgCatalogSubdirs(prefix, lang);
 
         if ( !searchPath.empty() )
             searchPath += wxPATH_SEP;
@@ -1728,14 +1861,12 @@ wxArrayString wxFileTranslationsLoader::GetAvailableTranslations(const wxString&
         prefixes
     );
 
-    for ( wxArrayString::const_iterator i = prefixes.begin();
-          i != prefixes.end();
-          ++i )
+    for ( const auto& prefix : prefixes )
     {
-        if ( i->empty() )
+        if ( prefix.empty() )
             continue;
         wxDir dir;
-        if ( !dir.Open(*i) )
+        if ( !dir.Open(prefix) )
             continue;
 
         wxString lang;
@@ -1743,7 +1874,7 @@ wxArrayString wxFileTranslationsLoader::GetAvailableTranslations(const wxString&
               ok;
               ok = dir.GetNext(&lang) )
         {
-            const wxString langdir = *i + wxFILE_SEP_PATH + lang;
+            const wxString langdir = prefix + wxFILE_SEP_PATH + lang;
             if ( HasMsgCatalogInDir(langdir, domain) )
             {
 #ifdef __WXOSX__

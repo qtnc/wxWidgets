@@ -321,6 +321,11 @@
     GCC_TURN_OFF(suggest-override)
 #endif
 
+    // There are just too many of those in wxDFB headers.
+#if defined(__WXDFB__)
+    GCC_TURN_OFF(suggest-override)
+#endif
+
     // The rest are the warnings that we don't ever want to enable.
 
     // This one is given whenever inheriting from std:: classes without using
@@ -359,6 +364,11 @@
     CLANG_TURN_ON(shorten-64-to-32)
 #endif // clang
 
+// Temporarily suppressing warnings about deprecated functions is broken in
+// gcc 4.8, so disable these warnings globally for it.
+#if CHECK_GCC_VERSION(4, 8) && !CHECK_GCC_VERSION(4, 9)
+    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 
 // UTF-8-only build is the only one in which we actually want to use implicit
 // encoding (UTF-8).
@@ -369,6 +379,15 @@
 #include "testprec.h"
 
 #include "allheaders.h"
+
+#include <type_traits>
+
+#ifdef wxNO_IMPLICIT_WXSTRING_ENCODING
+// Check that the symbol defined above was really taken into account, which
+// wouldn't be the case if precompiled headers were used for this file.
+static_assert(!std::is_convertible<const char*, wxString>::value,
+              "char pointers shouldn't be convertible to wxString");
+#endif // wxNO_IMPLICIT_WXSTRING_ENCODING
 
 // Check that using wx macros doesn't result in -Wsuggest-override or
 // equivalent warnings in classes using and not using "override".
@@ -428,3 +447,17 @@ TEST_CASE("wxNO_IMPLICIT_WXSTRING_ENCODING", "[string]")
     wxPLURAL(L"sing", L"plur", 3);
     wxGETTEXT_IN_CONTEXT_PLURAL(L"context", L"sing", L"plur", 3);
 }
+
+// Check that wxPropertyGrid macros compile without warnings too.
+#if wxUSE_PROPGRID
+
+// Except that it proposes const attribute to the function declared by the
+// macro which would be a wrong thing to do it general, so suppress it.
+#ifdef GCC_TURN_OFF
+    GCC_TURN_OFF(suggest-attribute=const)
+#endif
+
+WX_PG_DECLARE_VARIANT_DATA(wxArrayDouble)
+WX_PG_IMPLEMENT_VARIANT_DATA_DUMMY_EQ(wxArrayDouble)
+
+#endif // wxUSE_PROPGRID

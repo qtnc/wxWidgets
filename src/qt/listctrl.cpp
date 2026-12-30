@@ -271,16 +271,8 @@ public:
 
         if ( role == Qt::CheckStateRole && col == 0 )
         {
-            m_rows[row].m_checked =
-                static_cast<Qt::CheckState>(value.toUInt()) == Qt::Checked;
-
-            wxListEvent event;
-            InitListEvent(event,
-                          m_listCtrl,
-                          m_rows[row].m_checked ? wxEVT_LIST_ITEM_CHECKED
-                                                : wxEVT_LIST_ITEM_UNCHECKED,
-                          index);
-            m_listCtrl->HandleWindowEvent(event);
+            CheckItem(row,
+                      static_cast<Qt::CheckState>(value.toUInt()) == Qt::Checked);
             return true;
         }
 
@@ -720,7 +712,12 @@ public:
 
         endInsertColumns();
 
-        m_listCtrl->SetColumnWidth(newColumnIndex, info.m_width);
+        // Don't use the width if it wasn't specified, this would result in
+        // creating an invisible 0-width column.
+        m_listCtrl->SetColumnWidth(newColumnIndex,
+                                   info.m_mask & wxLIST_MASK_WIDTH
+                                    ? info.m_width
+                                    : wxLIST_DEFAULT_COL_WIDTH);
 
         return true;
     }
@@ -735,14 +732,19 @@ public:
 
     bool IsItemChecked(long item) const
     {
-        wxCHECK_MSG(item >= 0 && item <= wxSsize(m_rows), false, "Invalid row");
+        wxCHECK_MSG(item >= 0 && item < wxSsize(m_rows), false, "Invalid row");
 
         return m_rows[item].m_checked;
     }
 
     void CheckItem(long item, bool check)
     {
-        wxCHECK_RET(item >= 0 && item <= wxSsize(m_rows), "Invalid row");
+        wxCHECK_RET(item >= 0 && item < wxSsize(m_rows), "Invalid row");
+
+        // Don't send any events if nothing changes, for consistency with
+        // wxMSW, where the native control doesn't send them in this case.
+        if ( m_rows[item].m_checked == check )
+            return;
 
         m_rows[item].m_checked = check;
 
@@ -750,6 +752,14 @@ public:
         roles.push_back(Qt::CheckStateRole);
         const QModelIndex modelIndex = index(item, 0);
         dataChanged(modelIndex, modelIndex, roles);
+
+        wxListEvent event;
+        InitListEvent(event,
+                      m_listCtrl,
+                      check ? wxEVT_LIST_ITEM_CHECKED
+                            : wxEVT_LIST_ITEM_UNCHECKED,
+                      modelIndex);
+        m_listCtrl->HandleWindowEvent(event);
     }
 
     virtual bool IsVirtual() const
@@ -1447,11 +1457,8 @@ bool wxListCtrl::SetColumnWidth(int col, int width)
     {
         if ( width == wxLIST_AUTOSIZE_USEHEADER )
         {
-            const QHeaderView::ResizeMode oldResizeMode = header->sectionResizeMode(col);
-
-            header->setSectionResizeMode(col, QHeaderView::ResizeToContents);
-            header->resizeSection(col, header->defaultSectionSize()); // passing any value > 0 is ok
-            header->setSectionResizeMode(col, oldResizeMode);
+            // This uses the maximum of the header and contents widths.
+            GetQListTreeWidget()->resizeColumnToContents(col);
         }
         else // wxLIST_AUTOSIZE
         {

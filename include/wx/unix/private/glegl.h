@@ -22,6 +22,8 @@ struct wl_egl_window;
 struct wl_surface;
 struct wl_region;
 struct wl_subsurface;
+struct wp_viewporter;
+struct wp_viewport;
 
 // ----------------------------------------------------------------------------
 // wxGLContextEGL
@@ -63,10 +65,12 @@ public:
     virtual int GetSwapInterval() const override;
 
     virtual void OnRealized() override;
+    virtual void OnUnrealized() override;
 
     virtual bool HasWindow() const override;
 
     virtual void* GetXVisualInfo() const override { return nullptr; }
+    virtual unsigned long GetXVisualID() const override;
 
     // implementation only from now on
     // -------------------------------
@@ -82,9 +86,14 @@ public:
 
     // initializes EGLConfig
     //
+    // ctxAttrs are the attributes of the context which will be used with
+    // this config, if known, and are used to determine the client API the
+    // config must support; if null, any config is accepted
+    //
     // returns nullptr if EGLConfig couldn't be initialized, otherwise caller
     // is responsible for freeing the pointer
-    static EGLConfig InitConfig(const wxGLAttributes& dispAttrs);
+    static EGLConfig InitConfig(const wxGLAttributes& dispAttrs,
+                                const wxGLContextAttrs* ctxAttrs = nullptr);
 
     // Only called when using Wayland to indicate that we should be redrawn.
     void OnWLFrameCallback();
@@ -93,21 +102,40 @@ public:
     wl_subcompositor *m_wlSubcompositor = nullptr;
     wl_callback *m_wlFrameCallbackHandler = nullptr;
     wl_egl_window *m_wlEGLWindow = nullptr;
+    wp_viewporter *m_wlViewporter = nullptr;
 
 private:
     // Set correct m_wlSubsurface position.
     //
     // This is defined only when using Wayland.
     void UpdateSubsurfacePosition();
+    void SetWLBufferScale(int scale);
 
     // Call eglCreatePlatformWindowSurface() when using EGL 1.5 or later,
     // otherwise try eglCreatePlatformWindowSurfaceEXT() if it's available and
     // fall back on eglCreateWindowSurface() otherwise.
     //
     // This function uses m_display and m_config which must be initialized
-    // before using it and should be passed either m_xwindow or m_wlEGLWindow
-    // depending on whether we are using X11 or Wayland.
-    EGLSurface CallCreatePlatformWindowSurface(void *window) const;
+    // before using it.
+    //
+    // Window parameter is passed twice because some of the functions above
+    // take it by value while others take it by pointer and this depends on
+    // whether we use X11 or Wayland. Use wrappers below taking correct window
+    // type instead of calling this function directly.
+    EGLSurface
+    DoCallCreatePlatformWindowSurface(wxUIntPtr windowID, void* windowPtr) const;
+
+    // This one is for X11.
+    EGLSurface CallCreatePlatformWindowSurface(wxUIntPtr xwindow) const
+    {
+        return DoCallCreatePlatformWindowSurface(xwindow, &xwindow);
+    }
+
+    // And this one is for Wayland.
+    EGLSurface CallCreatePlatformWindowSurface(struct wl_egl_window* window) const
+    {
+        return DoCallCreatePlatformWindowSurface(wxPtrToUInt(window), window);
+    }
 
 
     EGLConfig m_config = nullptr;
@@ -116,6 +144,8 @@ private:
 
     unsigned long m_xwindow = 0;
     wl_surface *m_wlSurface = nullptr;
+    wp_viewport *m_wlViewport = nullptr;
+    int m_wlBufferScale = 1;
     wl_region *m_wlRegion = nullptr;
     wl_subsurface *m_wlSubsurface = nullptr;
 

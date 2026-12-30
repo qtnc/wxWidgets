@@ -46,12 +46,14 @@ extern WXDLLIMPEXP_DATA_WEBVIEW(const char) wxWebViewBackendDefault[] = "wxWebVi
 
 wxIMPLEMENT_ABSTRACT_CLASS(wxWebView, wxControl);
 wxIMPLEMENT_DYNAMIC_CLASS(wxWebViewEvent, wxCommandEvent);
+wxIMPLEMENT_ABSTRACT_CLASS(wxWebViewFactory, wxObject);
 
 wxDEFINE_EVENT( wxEVT_WEBVIEW_CREATED, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_NAVIGATING, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_NAVIGATED, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_LOADED, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_ERROR, wxWebViewEvent );
+wxDEFINE_EVENT( wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_NEWWINDOW, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_NEWWINDOW_FEATURES, wxWebViewEvent );
 wxDEFINE_EVENT( wxEVT_WEBVIEW_WINDOW_CLOSE_REQUESTED, wxWebViewEvent );
@@ -60,6 +62,8 @@ wxDEFINE_EVENT( wxEVT_WEBVIEW_FULLSCREEN_CHANGED, wxWebViewEvent);
 wxDEFINE_EVENT( wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, wxWebViewEvent);
 wxDEFINE_EVENT( wxEVT_WEBVIEW_SCRIPT_RESULT, wxWebViewEvent);
 wxDEFINE_EVENT( wxEVT_WEBVIEW_BROWSING_DATA_CLEARED, wxWebViewEvent);
+wxDEFINE_EVENT( wxEVT_WEBVIEW_PDF_SAVED, wxWebViewEvent);
+wxDEFINE_EVENT( wxEVT_WEBVIEW_FAILED, wxWebViewEvent);
 
 // wxWebViewConfiguration
 wxWebViewConfiguration::wxWebViewConfiguration(const wxString& backend, wxWebViewConfigurationImpl* impl):
@@ -461,6 +465,20 @@ void wxWebView::NotifyWebViewCreated()
     );
 }
 
+void wxWebView::NotifyWebViewFailed(const wxString& explanation)
+{
+    // This is called from the native callbacks and the application is likely
+    // to do something drastic in response to this event, e.g. destroy and
+    // recreate the control, which is not safe to do from inside them, so
+    // always queue the event instead of processing it immediately.
+    auto* const event = new wxWebViewEvent(wxEVT_WEBVIEW_FAILED, GetId(),
+                                           GetCurrentURL(), wxString());
+    event->SetEventObject(this);
+    event->SetString(explanation);
+
+    GetEventHandler()->QueueEvent(event);
+}
+
 // static
 void wxWebView::RegisterFactory(const wxString& backend,
                                 wxSharedPtr<wxWebViewFactory> factory)
@@ -487,6 +505,24 @@ wxWebView::GetBackendVersionInfo(const wxString& backend,
         return iter->second->GetVersionInfo(context);
     else
         return wxVersionInfo();
+}
+
+// static
+bool wxWebViewConfiguration::DisableGPUAcceleration()
+{
+#if defined(__WXGTK__)
+    return wxSetEnv("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+#elif defined(__WXMSW__)
+    // Append to the existing arguments if any.
+    wxString args;
+    if ( wxGetEnv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", &args) )
+        args += ' ';
+
+    args += "--disable-gpu";
+    return wxSetEnv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
+#else
+    return false;
+#endif
 }
 
 wxWebViewConfiguration wxWebView::NewConfiguration(const wxString& backend)

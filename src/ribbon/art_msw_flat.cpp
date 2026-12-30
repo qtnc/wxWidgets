@@ -27,6 +27,8 @@
 #include "wx/msw/private.h"
 #endif
 
+wxIMPLEMENT_CLASS(wxRibbonMSWFlatArtProvider, wxRibbonMSWArtProvider);
+
 wxRibbonMSWFlatArtProvider::wxRibbonMSWFlatArtProvider()
     : wxRibbonMSWArtProvider()
 {
@@ -481,7 +483,8 @@ void wxRibbonMSWFlatArtProvider::DrawScrollButton(
 void wxRibbonMSWFlatArtProvider::DrawGalleryButton(wxDC& dc,
                                             wxRect rect,
                                             wxRibbonGalleryButtonState state,
-                                            wxBitmap* bitmaps)
+                                            wxBitmapBundle* bundles,
+                                            wxWindow* wnd)
 {
     wxBitmap btn_bitmap;
     wxColour btn_colour;
@@ -489,19 +492,19 @@ void wxRibbonMSWFlatArtProvider::DrawGalleryButton(wxDC& dc,
     {
     case wxRIBBON_GALLERY_BUTTON_NORMAL:
         btn_colour = m_gallery_button_background_colour;
-        btn_bitmap = bitmaps[0];
+        btn_bitmap = bundles[0].GetBitmapFor(wnd);
         break;
     case wxRIBBON_GALLERY_BUTTON_HOVERED:
         btn_colour = m_gallery_button_hover_background_colour;
-        btn_bitmap = bitmaps[1];
+        btn_bitmap = bundles[1].GetBitmapFor(wnd);
         break;
     case wxRIBBON_GALLERY_BUTTON_ACTIVE:
         btn_colour = m_gallery_button_active_background_colour;
-        btn_bitmap = bitmaps[2];
+        btn_bitmap = bundles[2].GetBitmapFor(wnd);
         break;
     case wxRIBBON_GALLERY_BUTTON_DISABLED:
         btn_colour = m_gallery_button_disabled_background_colour;
-        btn_bitmap = bitmaps[3];
+        btn_bitmap = bundles[3].GetBitmapFor(wnd);
         break;
     }
 
@@ -722,6 +725,7 @@ void wxRibbonMSWFlatArtProvider::DrawButtonBarButton(
                 }
                 break;
             case wxRIBBON_BUTTONBAR_BUTTON_MEDIUM:
+            case wxRIBBON_BUTTONBAR_BUTTON_SMALL:
                 {
                     int iArrowWidth = 9;
                     if ( state & wxRIBBON_BUTTONBAR_BUTTON_NORMAL_HOVERED )
@@ -740,8 +744,6 @@ void wxRibbonMSWFlatArtProvider::DrawButtonBarButton(
                             bg_rect.x - 1, rect.y + rect.height);
                     }
                 }
-                break;
-            case wxRIBBON_BUTTONBAR_BUTTON_SMALL:
                 break;
             }
         }
@@ -782,9 +784,7 @@ void wxRibbonMSWFlatArtProvider::DrawButtonBarButton(
     }
 
     dc.SetFont(m_button_bar_label_font);
-    dc.SetTextForeground(state & wxRIBBON_BUTTONBAR_BUTTON_DISABLED
-                            ? m_button_bar_label_disabled_colour
-                            : m_button_bar_label_colour);
+    dc.SetTextForeground(GetButtonBarLabelColour(state));
     DrawButtonBarButtonForeground(dc, rect, kind, state, label, bitmap_large,
         bitmap_small);
 }
@@ -894,6 +894,8 @@ void wxRibbonMSWFlatArtProvider::DrawPanelBackground(
             dc.SetBrush(m_panel_label_background_brush);
             dc.SetTextForeground(m_panel_label_colour);
         }
+        if ( !wnd->IsEnabled() )
+            dc.SetTextForeground(m_button_bar_label_disabled_colour);
 
         wxRect label_rect(true_rect);
         wxString label = wnd->GetLabel();
@@ -956,15 +958,15 @@ void wxRibbonMSWFlatArtProvider::DrawPanelBackground(
 
         if ( has_ext_button )
         {
-            if ( wnd->IsExtButtonHovered() )
+            if ( wnd->IsEnabled() && wnd->IsExtButtonHovered() )
             {
                 dc.SetPen(m_panel_hover_button_border_pen);
                 dc.SetBrush(m_panel_hover_button_background_brush);
                 dc.DrawRoundedRectangle(label_rect.GetRight(), label_rect.GetBottom() - 13, 13, 13, 1.0);
-                dc.DrawBitmap(m_panel_extension_bitmap[1], label_rect.GetRight() + 3, label_rect.GetBottom() - 10, true);
+                dc.DrawBitmap(m_panel_extension_bundle[1].GetBitmapFor(wnd), label_rect.GetRight() + 3, label_rect.GetBottom() - 10, true);
             }
             else
-                dc.DrawBitmap(m_panel_extension_bitmap[0], label_rect.GetRight() + 3, label_rect.GetBottom() - 10, true);
+                dc.DrawBitmap(GetPanelExtButtonBitmap(wnd), label_rect.GetRight() + 3, label_rect.GetBottom() - 10, true);
         }
     }
 
@@ -1042,30 +1044,48 @@ wxRibbonMSWFlatArtProvider::DrawToggleButton(wxDC& dc,
                                          const wxRect& rect,
                                          wxRibbonDisplayMode mode)
 {
-    int bindex = 0;
-    DrawPartialPageBackground(dc, wnd, rect, false);
-
     dc.DestroyClippingRegion();
     dc.SetClippingRegion(rect);
 
-    if ( wnd->IsToggleButtonHovered() )
+    const bool isHovered = wnd->IsToggleButtonHovered();
+    if ( isHovered )
     {
         dc.SetPen(m_ribbon_toggle_pen);
         dc.SetBrush(m_ribbon_toggle_brush);
         dc.DrawRoundedRectangle(rect.GetX(), rect.GetY(), 20, 20, 1.0);
-        bindex = 1;
     }
+
+    const wxColour& faceColour = isHovered ? m_page_toggle_hover_face_colour : m_page_toggle_face_colour;
+    dc.SetPen(wxPen(faceColour, 2));
+    dc.SetBrush(wxBrush(faceColour));
+
+    const int cx = rect.GetX() + 10;
+
     switch ( mode )
     {
         case wxRIBBON_BAR_PINNED:
-            dc.DrawBitmap(m_ribbon_toggle_up_bitmap[bindex], rect.GetX()+7, rect.GetY()+6, true);
+            dc.DrawLine(cx - 3, rect.GetY() + 13, cx, rect.GetY() + 10);
+            dc.DrawLine(cx, rect.GetY() + 10, cx + 3, rect.GetY() + 13);
+            dc.DrawLine(cx - 3, rect.GetY() + 9, cx, rect.GetY() + 6);
+            dc.DrawLine(cx, rect.GetY() + 6, cx + 3, rect.GetY() + 9);
             break;
         case wxRIBBON_BAR_MINIMIZED:
-            dc.DrawBitmap(m_ribbon_toggle_down_bitmap[bindex], rect.GetX()+7, rect.GetY()+6, true);
+            dc.DrawLine(cx - 3, rect.GetY() + 7, cx, rect.GetY() + 10);
+            dc.DrawLine(cx, rect.GetY() + 10, cx + 3, rect.GetY() + 7);
+            dc.DrawLine(cx - 3, rect.GetY() + 11, cx, rect.GetY() + 14);
+            dc.DrawLine(cx, rect.GetY() + 14, cx + 3, rect.GetY() + 11);
             break;
         case wxRIBBON_BAR_EXPANDED:
-            dc.DrawBitmap(m_ribbon_toggle_pin_bitmap[bindex], rect.GetX()+4, rect.GetY()+5, true);
+        {
+            const int x = rect.GetX() + 4;
+            const int y = rect.GetY() + 10;
+            dc.DrawLine(x + 2, y, x + 6, y);
+            const wxPoint body[] = {{x + 6, y}, {x + 14, y - 3}, {x + 14, y + 3}};
+            dc.DrawPolygon(3, body);
+            const wxPoint flare[] = {{x + 8, y - 3}, {x + 12, y}, {x + 8, y + 3}};
+            dc.DrawPolygon(3, flare);
             break;
+        }
     }
 }
 
@@ -1073,27 +1093,29 @@ void wxRibbonMSWFlatArtProvider::DrawHelpButton(wxDC& dc,
                                        wxRibbonBar* wnd,
                                        const wxRect& rect)
 {
-    DrawPartialPageBackground(dc, wnd, rect, false);
-
     dc.DestroyClippingRegion();
     dc.SetClippingRegion(rect);
 
-    if ( wnd->IsHelpButtonHovered() )
+    const bool isHovered = wnd->IsHelpButtonHovered();
+    if ( isHovered )
     {
         dc.SetPen(m_ribbon_toggle_pen);
         dc.SetBrush(m_ribbon_toggle_brush);
         dc.DrawRoundedRectangle(rect.GetX(), rect.GetY(), 20, 20, 1.0);
-        dc.DrawBitmap(m_ribbon_bar_help_button_bitmap[1], rect.GetX()+4, rect.GetY()+5, true);
     }
-    else
-    {
-        dc.DrawBitmap(m_ribbon_bar_help_button_bitmap[0], rect.GetX()+4, rect.GetY()+5, true);
-    }
+
+    dc.SetFont(m_tab_label_font);
+    dc.SetTextForeground(isHovered ? m_page_toggle_hover_face_colour : m_page_toggle_face_colour);
+    const wxString label("?");
+    wxSize sz = dc.GetTextExtent(label);
+    dc.DrawText(label,
+                rect.GetX() + (20 - sz.GetWidth()) / 2,
+                rect.GetY() + (20 - sz.GetHeight()) / 2);
 }
 
 void wxRibbonMSWFlatArtProvider::DrawTool(
                 wxDC& dc,
-                wxWindow* WXUNUSED(wnd),
+                wxWindow* wnd,
                 const wxRect& rect,
                 const wxBitmap& bitmap,
                 wxRibbonButtonKind kind,
@@ -1168,7 +1190,7 @@ void wxRibbonMSWFlatArtProvider::DrawTool(
             dc.DrawLine(rect.x + avail_width + 1, rect.y,
                 rect.x + avail_width + 1, rect.y + rect.height);
         }
-        dc.DrawBitmap(m_toolbar_drop_bitmap, bg_rect.x + avail_width + 2,
+        dc.DrawBitmap(m_toolbar_drop_bundle.GetBitmapFor(wnd), bg_rect.x + avail_width + 2,
             bg_rect.y + (bg_rect.height / 2) - 2, true);
     }
     dc.DrawBitmap(bitmap, bg_rect.x + (avail_width - bitmap.GetLogicalWidth()) / 2,

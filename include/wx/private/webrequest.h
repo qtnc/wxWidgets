@@ -14,6 +14,7 @@
 
 #include "wx/private/refcountermt.h"
 
+#include <atomic>
 #include <memory>
 #include <unordered_map>
 
@@ -224,7 +225,7 @@ private:
     wxWebCredentials m_basicAuthCred;
 
     // Initially false, set to true after the first call to Cancel().
-    bool m_cancelled = false;
+    std::atomic<bool> m_cancelled{false};
 
     wxDECLARE_NO_COPY_CLASS(wxWebRequestImpl);
 };
@@ -270,6 +271,8 @@ public:
 
     void ReportDataReceived(size_t sizeReceived);
 
+    void Finalize();
+
 protected:
     wxWebRequestImpl& m_request;
 
@@ -282,10 +285,6 @@ protected:
     void PreAllocBuffer(size_t sizeNeeded);
 
 private:
-    // Called by wxWebRequestImpl only.
-    friend class wxWebRequestImpl;
-    void Finalize();
-
     wxMemoryBuffer m_readBuffer;
     mutable wxFFile m_file;
     mutable std::unique_ptr<wxInputStream> m_stream;

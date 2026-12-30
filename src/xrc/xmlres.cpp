@@ -21,6 +21,7 @@
     #include "wx/panel.h"
     #include "wx/frame.h"
     #include "wx/dialog.h"
+    #include "wx/sizer.h"
     #include "wx/settings.h"
     #include "wx/bitmap.h"
     #include "wx/image.h"
@@ -268,6 +269,8 @@ GetFileNameFromNode(const wxXmlNode *node, const wxXmlResourceDataRecords& files
 } // anonymous namespace
 
 
+wxIMPLEMENT_CLASS(wxXmlResource, wxObject);
+
 wxXmlResource *wxXmlResource::ms_instance = nullptr;
 
 /*static*/ wxXmlResource *wxXmlResource::Get()
@@ -375,9 +378,9 @@ bool wxXmlResource::LoadAllFiles(const wxString& dirname)
 
     wxDir::GetAllFiles(dirname, &files, "*.xrc");
 
-    for ( wxArrayString::const_iterator i = files.begin(); i != files.end(); ++i )
+    for ( const auto& file : files )
     {
-        if ( !LoadFile(*i) )
+        if ( !LoadFile(file) )
             ok = false;
     }
 
@@ -616,6 +619,52 @@ wxXmlResource::DoLoadObject(wxObject *instance,
 }
 
 
+namespace
+{
+
+void UpdateSizeHintsForAttachedUnknownControl(wxWindow *container,
+                                              wxWindow *control)
+{
+    wxWindow * const window = wxGetTopLevelParent(container);
+    if ( !window )
+        return;
+
+    wxSizer * const sizer = window->GetSizer();
+    if ( !sizer )
+        return;
+
+    // Client size needed to show everything, including the new control.
+    const wxSize fitting = sizer->ComputeFittingClientSize(window);
+
+    // Raise the existing min size if it's too small for the new contents, but
+    // never lower it and don't set it if the window didn't have it: this is
+    // the application's decision, not ours.
+    const wxSize minOld = window->GetMinClientSize();
+    wxSize minNew = minOld;
+    if ( minNew.x != wxDefaultCoord && minNew.x < fitting.x )
+        minNew.x = fitting.x;
+    if ( minNew.y != wxDefaultCoord && minNew.y < fitting.y )
+        minNew.y = fitting.y;
+    if ( minNew != minOld )
+        window->SetMinClientSize(minNew);
+
+    // Grow the window if it's too small to show the new control, but never
+    // shrink it, as it may have been explicitly sized by the application.
+    const wxSize sizeOld = window->GetClientSize();
+    wxSize sizeNew = sizeOld;
+    sizeNew.IncTo(fitting);
+    if ( sizeNew != sizeOld )
+        window->SetClientSize(sizeNew);
+
+    // SetClientSize() can resize the TLW without immediately laying out
+    // its children, as happens in wxQt, so force the attached control
+    // to take the expanded placeholder size now.
+    window->Layout();
+    control->SetSize(wxRect(container->GetClientSize()));
+}
+
+} // anonymous namespace
+
 bool wxXmlResource::AttachUnknownControl(const wxString& name,
                                          wxWindow *control, wxWindow *parent)
 {
@@ -627,7 +676,12 @@ bool wxXmlResource::AttachUnknownControl(const wxString& name,
         wxLogError("Cannot find container for unknown control '%s'.", name);
         return false;
     }
-    return control->Reparent(container);
+
+    const bool attached = control->Reparent(container);
+    if ( attached )
+        UpdateSizeHintsForAttachedUnknownControl(container, control);
+
+    return attached;
 }
 
 // Small helper returning true if any of the tokens in the given string
@@ -2077,9 +2131,9 @@ wxXmlResourceHandlerImpl::GetBitmapBundle(const wxXmlNode* node,
         // it is a bundle from bitmaps
         wxVector<wxBitmap> bitmaps;
         wxArrayString paths = wxSplit(paramValue, ';', '\0');
-        for ( wxArrayString::const_iterator i = paths.begin(); i != paths.end(); ++i )
+        for ( const auto& path : paths )
         {
-            wxBitmap bmpNext = LoadBitmapFromFS(this, *i, size, node->GetName());
+            wxBitmap bmpNext = LoadBitmapFromFS(this, path, size, node->GetName());
             if ( !bmpNext.IsOk() )
             {
                 // error in loading wxBitmap, return invalid wxBitmapBundle
@@ -3179,9 +3233,9 @@ int wxXmlResource::DoGetXRCID(const char *str_id, int value_if_not_found)
 /* static */
 wxString wxXmlResource::FindXRCIDById(int numId)
 {
-    for ( int i = 0; i < XRCID_TABLE_SIZE; i++ )
+    for ( const auto* record : XRCID_Records )
     {
-        for ( XRCID_record *rec = XRCID_Records[i]; rec; rec = rec->next )
+        for ( const auto* rec = record; rec; rec = rec->next )
         {
             if ( rec->id == numId )
                 return wxString(rec->key);
@@ -3204,10 +3258,10 @@ static void CleanXRCID_Record(XRCID_record *rec)
 
 static void CleanXRCID_Records()
 {
-    for (int i = 0; i < XRCID_TABLE_SIZE; i++)
+    for ( auto*& record : XRCID_Records )
     {
-        CleanXRCID_Record(XRCID_Records[i]);
-        XRCID_Records[i] = nullptr;
+        CleanXRCID_Record(record);
+        record = nullptr;
     }
 
     gs_stdIDsAdded = false;

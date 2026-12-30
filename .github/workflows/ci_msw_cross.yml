@@ -67,7 +67,7 @@ jobs:
     # Set up this job to run in a Debian Testing container because it has recent
     # versions of MinGW and Wine and is simpler to test with locally than the
     # bespoke container used by GitHub Actions by default.
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     container: debian:${{ matrix.debian_release }}-slim
     name: ${{ matrix.name }}
     strategy:
@@ -81,8 +81,13 @@ jobs:
             # Testing doesn't have 32 bit support any more.
             debian_release: stable
             triplet: i686-w64-mingw32
+            # Docker 29.4.2 used in ubuntu-26.04 image blocks socketcall(),
+            # which is used by 32-bit glibc for socket(), breaking wineserver,
+            # see https://github.com/moby/moby/issues/52506, so use the older
+            # image until it is updated to use Docker 29.4.3 or later.
+            runner: ubuntu-24.04
           - name: wxMSW/Univ
-            debian_release: testing
+            debian_release: stable
             configure_flags: --enable-universal --disable-compat32 --disable-debug --disable-optimise
             minimal: true
     env:
@@ -129,12 +134,12 @@ jobs:
           echo "wxTEST_RUNNER=wine" >> $GITHUB_ENV
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           submodules: 'recursive'
 
       - name: Install CCache
-        uses: hendrikmuhs/ccache-action@v1.2.12
+        uses: hendrikmuhs/ccache-action@v1.2.23
         with:
           key: ${{ matrix.name }}
 
@@ -264,21 +269,22 @@ jobs:
           # under Wine.
           excluded_gui_tests=('~[.]')
 
-          excluded_gui_tests+=('~BitmapComboBoxTestCase') # TextChangeEvents
+          excluded_gui_tests+=('~BitmapComboBox::TextChangeEvents')
           excluded_gui_tests+=('~ClippingBoxTestCase*')
-          excluded_gui_tests+=('~ComboBoxTestCase') # TextChangeEvents
-          excluded_gui_tests+=('~DatePickerCtrlTestCase') # Range
+          excluded_gui_tests+=('~ComboBox::TextChangeEvents')
+          excluded_gui_tests+=('~DatePickerCtrl::Range')
           excluded_gui_tests+=('~wxEnhMetaFileDC::GetTextExtent')
           excluded_gui_tests+=('~[exec]')
           excluded_gui_tests+=('~wxFont::GetSet')
           excluded_gui_tests+=('~GraphicsPathTestCaseGDIPlus')
           excluded_gui_tests+=('~ImageList*')
           excluded_gui_tests+=('~RadioButton::Focus')
-          excluded_gui_tests+=('~SettingsTestCase') # GetFont fails
-          excluded_gui_tests+=('~SliderTestCase')   # Thumb
-          excluded_gui_tests+=('~TransformMatrixTestCase*')
+          excluded_gui_tests+=('~Settings::GetFont')
+          excluded_gui_tests+=('~Slider::Thumb')
+          excluded_gui_tests+=('~TransformMatrix*')
           excluded_gui_tests+=('~wxTreeCtrl::LabelEdit') # LabelEdit
-          excluded_gui_tests+=('~TextCtrlTestCase') # many sub-tests
+          excluded_gui_tests+=('~wxTextCtrl::MaxLength')
+          excluded_gui_tests+=('~wxTextCtrl::MultiLine::LongText')
           excluded_gui_tests+=('~wxTextCtrl::InitialCanUndo')
           excluded_gui_tests+=('~[wxWebView]')
           excluded_gui_tests+=('~Window::PositioningBeyondShortLimit')

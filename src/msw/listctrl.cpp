@@ -220,6 +220,7 @@ wxBEGIN_EVENT_TABLE(wxListCtrl, wxListCtrlBase)
     EVT_PAINT(wxListCtrl::OnPaint)
     EVT_CHAR_HOOK(wxListCtrl::OnCharHook)
     EVT_DPI_CHANGED(wxListCtrl::OnDPIChanged)
+    EVT_SYS_COLOUR_CHANGED(wxListCtrl::OnSysColourChanged)
 wxEND_EVENT_TABLE()
 
 // ============================================================================
@@ -257,21 +258,8 @@ bool wxListCtrl::Create(wxWindow *parent,
     if ( !MSWCreateControl(WC_LISTVIEW, wxEmptyString, pos, size) )
         return false;
 
-    const wxVisualAttributes& defAttrs = GetDefaultAttributes();
-
-    if ( wxMSWDarkMode::IsActive() )
-    {
-        MSWInitHeader();
-
-        // We also need to explicitly set the background colour as the value
-        // returned by GetBackgroundColour() by default doesn't match the
-        // actually used colour either when using dark mode.
-        SetBackgroundColour(defAttrs.colBg);
-    }
-    else
-    {
+    if ( !wxMSWDarkMode::IsActive() )
         EnableSystemThemeByDefault();
-    }
 
     // explicitly say that we want to use Unicode because otherwise we get ANSI
     // versions of _some_ messages (notably LVN_GETDISPINFOA)
@@ -280,7 +268,7 @@ bool wxListCtrl::Create(wxWindow *parent,
     // We must set the default text colour to the system/theme color, otherwise
     // GetTextColour will always return black even if this is not what is used
     // by default.
-    SetTextColour(defAttrs.colFg);
+    UpdateNativeColours();
 
     if ( InReportView() )
         MSWSetExListStyles();
@@ -345,8 +333,9 @@ void wxListCtrl::MSWSetExListStyles()
 
 void wxListCtrl::MSWInitHeader()
 {
-    // Currently we only need to do something here in dark mode.
-    if ( !wxMSWDarkMode::IsActive() )
+    // Currently we only need to do something here in dark mode or switching
+    // between modes.
+    if ( !(wxMSWDarkMode::IsActive() || wxMSWDarkMode::HasChanged()) )
         return;
 
     // It's not an error if the header doesn't exist.
@@ -601,25 +590,12 @@ void wxListCtrl::SetWindowStyleFlag(long flag)
 // accessors
 // ----------------------------------------------------------------------------
 
-bool wxListCtrl::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+void wxListCtrl::MSWSetDarkOrLightMode()
 {
-    // There doesn't seem to be any theme that works well out of the box:
-    //
-    //  - "Explorer" draws bluish hover highlight rectangle which is not at
-    //    all like the greyish one used by the actual Explorer in dark mode.
-    //    It also draws vertical separator lines, unlike the Explorer itself,
-    //    which wouldn't be too bad if they were not misaligned with the
-    //    separators drawn in the header, when it is used, which looks ugly.
-    //  - "DarkMode_Explorer" uses the same selection colours as the light mode
-    //    and doesn't draw hover rectangle at all.
-    //  - "ItemsView" draws the selection and hover as expected, but uses light
-    //    mode scrollbars and also misaligned vertical separators.
-    //
-    // We currently use Explorer, in Report view we can override all drawing,
-    // the other views will still have the bluish hover colour.
-    support.themeName = L"Explorer";
+    wxListCtrlBase::MSWSetDarkOrLightMode();
 
-    return true;
+    // Update header.
+    MSWInitHeader();
 }
 
 int wxListCtrl::MSWGetToolTipMessage() const
@@ -667,7 +643,7 @@ bool wxListCtrl::SetForegroundColour(const wxColour& col)
     if ( !wxWindow::SetForegroundColour(col) )
         return false;
 
-    SetTextColour(col);
+    UpdateNativeColours();
 
     return true;
 }
@@ -678,15 +654,19 @@ bool wxListCtrl::SetBackgroundColour(const wxColour& col)
     if ( !wxWindow::SetBackgroundColour(col) )
         return false;
 
-    // we set the same colour for both the "empty" background and the items
-    // background
-    COLORREF color = wxColourToRGB(col);
-    if ( !ListView_SetBkColor(GetHwnd(), color) )
-        wxLogLastError(wxS("ListView_SetBkColor()"));
-    if ( !ListView_SetTextBkColor(GetHwnd(), color) )
-        wxLogLastError(wxS("ListView_SetTextBkColor()"));
+    UpdateNativeColours();
 
     return true;
+}
+
+void wxListCtrl::UpdateNativeColours()
+{
+    // we set the same colour for both the "empty" background and the items
+    // background
+    const auto colBg = wxColourToRGB(GetBackgroundColour());
+    ListView_SetBkColor(m_hWnd, colBg);
+    ListView_SetTextBkColor(m_hWnd, colBg);
+    ListView_SetTextColor(m_hWnd, wxColourToRGB(GetForegroundColour()));
 }
 
 bool wxListCtrl::SetHeaderAttr(const wxItemAttr& attr)
@@ -845,7 +825,36 @@ bool wxListCtrl::SetColumnWidth(int col, int width)
     else if ( width == wxLIST_AUTOSIZE_USEHEADER)
         width = LVSCW_AUTOSIZE_USEHEADER;
 
-    if ( !ListView_SetColumnWidth(GetHwnd(), col, width) )
+    if ( m_inResize )
+    {
+        // Changing column width while handling WM_SIZE seems to be break
+        // something inside the native control, resulting in it not redrawing
+        // at all any longer in some circumstances, see #26394, so defer the
+        // call until resizing is done.
+        CallAfter([this, col, width]()
+        {
+            // This is a recursive call but it shouldn't recurse for ever (or,
+            // normally, more than once) as m_inResize should be reset "soon".
+            SetColumnWidth(col, width);
+        });
+
+        // Optimistically assume setting the column width later will succeed:
+        // better this than returning a bogus failure.
+        return true;
+    }
+
+    // See the comment in OnCustomDraw() for why we need to know about this.
+    const bool autoSize = width == LVSCW_AUTOSIZE ||
+                            width == LVSCW_AUTOSIZE_USEHEADER;
+    if ( autoSize )
+        m_inAutoSize++;
+
+    const bool ok = ListView_SetColumnWidth(GetHwnd(), col, width) != FALSE;
+
+    if ( autoSize )
+        m_inAutoSize--;
+
+    if ( !ok )
         return false;
 
     // Failure to explicitly refresh the control with horizontal rules results
@@ -913,7 +922,7 @@ bool wxListCtrl::SetColumnsOrder(const wxArrayInt& orders)
     wxCHECK_MSG( orders.size() == (size_t)numCols, false,
                     wxT("wrong number of elements in column orders array") );
 
-    return ListView_SetColumnOrderArray(GetHwnd(), numCols, &orders[0]) != 0;
+    return ListView_SetColumnOrderArray(GetHwnd(), numCols, const_cast<int*>(&orders[0])) != 0;
 }
 
 
@@ -1385,20 +1394,29 @@ bool wxListCtrl::GetSubItemRect(long item, long subItem, wxRect& rect, int code)
 
     wxCopyRECTToRect(rectWin, rect);
 
-    // We can't use wxGetListCtrlSubItemRect() for the 0th subitem as 0 means
-    // the entire row for this function, so we need to calculate it ourselves.
-    if ( subItem == 0 && code == wxLIST_RECT_BOUNDS )
+    // We can't trust the native LVM_GETSUBITEMRECT for LVIR_BOUNDS because:
+    //  - subitem 0 returns the entire row bounds, not just column 0
+    //  - when column 0 is narrower than the icon, the native control clamps
+    //    all subitems' left edge to at least the icon width, misaligning them
+    //
+    // So for all subitems we calculate x and width from GetColumnWidth() in
+    // visual (column order) order, which always reflects the real column sizes.
+    if ( subItem != wxLIST_GETSUBITEMRECT_WHOLEITEM && code == wxLIST_RECT_BOUNDS )
     {
-        // Because the columns can be reordered, we need to sum the widths of
-        // all preceding columns to get the correct x position.
+        // Start from the row's left edge (which accounts for scrolling).
+        RECT rowRect;
+        wxGetListCtrlItemRect(GetHwnd(), item, LVIR_BOUNDS, rowRect);
+        int x = rowRect.left;
+
         for ( auto col : GetColumnsOrder() )
         {
             if ( col == subItem )
                 break;
 
-            rect.x += GetColumnWidth(col);
+            x += GetColumnWidth(col);
         }
 
+        rect.x = x;
         rect.width = GetColumnWidth(subItem);
     }
 
@@ -1566,16 +1584,13 @@ int wxListCtrl::GetSelectedItemCount() const
 // Gets the text colour of the listview
 wxColour wxListCtrl::GetTextColour() const
 {
-    COLORREF ref = ListView_GetTextColor(GetHwnd());
-    wxColour col(GetRValue(ref), GetGValue(ref), GetBValue(ref));
-    return col;
+    return GetForegroundColour();
 }
 
 // Sets the text colour of the listview
 void wxListCtrl::SetTextColour(const wxColour& col)
 {
-    if ( !ListView_SetTextColor(GetHwnd(), wxColourToPalRGB(col)) )
-        wxLogLastError(wxS("ListView_SetTextColor()"));
+    SetForegroundColour(col);
 }
 
 // Gets the index of the topmost visible item when in
@@ -1683,15 +1698,23 @@ wxSize wxListCtrl::MSWGetBestViewRect(int x, int y) const
     // We have to account for the scrollbars ourselves, as the control itself
     // seems to always reserve space for the horizontal scrollbar, even when it
     // is not needed, but does not reserve space for the vertical scrollbar,
-    // even when it is used. This doesn't make any sense, but using this logic
-    // results in correct result, i.e. just enough space, in all cases.
+    // even when it is used in report view. This doesn't make any sense, but
+    // using this logic results in returning big enough space, in all cases.
     const DWORD mswStyle = ::GetWindowLong(GetHwnd(), GWL_STYLE);
 
-    if ( !(mswStyle & WS_HSCROLL) )
-        size.y -= wxSystemSettings::GetMetric(wxSYS_HSCROLL_Y, m_parent);
+    if ( InReportView() )
+    {
+        if ( !(mswStyle & WS_HSCROLL) )
+            size.y -= GetScrollbarSize(wxHORIZONTAL);
+    }
+    else // In list view the function behaves reasonably.
+    {
+        if ( mswStyle & WS_HSCROLL )
+            size.y += GetScrollbarSize(wxHORIZONTAL);
+    }
 
     if ( mswStyle & WS_VSCROLL )
-        size.x += wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, m_parent);
+        size.x += GetScrollbarSize(wxVERTICAL);
 
     // This is a dirty hack, but while the size returned by the control does
     // fit its contents, it results in asymmetric horizontal margins around it,
@@ -1984,6 +2007,16 @@ wxListCtrl::HitTest(const wxPoint& point, int& flags, long *ptrSubItem) const
     hitTestInfo.pt.x = (int) point.x;
     hitTestInfo.pt.y = (int) point.y;
 
+    // Firstly, check if the point is even on the list control itself since
+    // ListView_(Sub)ItemHitTest returns the topmost visible item when the
+    // point is over the column header control.
+    if ( ::ChildWindowFromPointEx(GetHwnd(), hitTestInfo.pt, CWP_SKIPINVISIBLE)
+           != GetHwnd() )
+    {
+        flags = wxLIST_HITTEST_NOWHERE;
+        return wxNOT_FOUND;
+    }
+
     long item;
 #ifdef LVM_SUBITEMHITTEST
     if ( ptrSubItem )
@@ -2154,7 +2187,7 @@ long wxListCtrl::DoInsertColumn(long col, const wxListItem& item)
         // always give some width to the new column: this one is compatible
         // with the generic version
         lvCol.mask |= LVCF_WIDTH;
-        lvCol.cx = wxLIST_DEFAULT_COL_WIDTH;
+        lvCol.cx = FromDIP(wxLIST_DEFAULT_COL_WIDTH);
     }
 
     long n = ListView_InsertColumn(GetHwnd(), col, &lvCol);
@@ -3319,10 +3352,12 @@ void DrawGridLines(wxListCtrl* listctrl, int item, int gap = 0)
 // taking into account whether the control is enabled or not.
 wxColour GetEffectiveBackgroundColour(wxListCtrl* listctrl)
 {
-    if ( listctrl->IsEnabled() )
+    // Note that we must use IsThisEnabled() and not IsEnabled() here: the
+    // latter is also false when just a parent is disabled, which notably
+    // happens while a modal dialog is shown, and the items shouldn't appear
+    // disabled then, if only because the native control doesn't do it either.
+    if ( listctrl->IsThisEnabled() )
         return listctrl->GetBackgroundColour();
-    else if ( wxMSWDarkMode::IsActive() )
-        return wxMSWDarkMode::GetColour(wxSYS_COLOUR_BTNFACE);
     else
         return wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
 }
@@ -3450,12 +3485,6 @@ void HandleItemPaint(wxListCtrl* listctrl, LPNMLVCUSTOMDRAW pLVCD)
 
 WXLPARAM HandleItemPrepaint(wxListCtrl* listctrl, LPNMLVCUSTOMDRAW pLVCD)
 {
-    if ( wxMSWDarkMode::IsActive() )
-    {
-        HandleItemPaint(listctrl, pLVCD);
-        return CDRF_SKIPDEFAULT;
-    }
-
     wxItemAttr* attr = listctrl->MSWGetItemColumnAttr(pLVCD->nmcd.dwItemSpec, pLVCD->iSubItem);
 
     pLVCD->clrText = attr && attr->HasTextColour()
@@ -3530,11 +3559,43 @@ WXLPARAM wxListCtrl::OnCustomDraw(WXLPARAM lParam)
             //
             // for virtual controls, always suppose that we have attributes as
             // there is no way to check for this
-            if ( IsVirtual() || m_hasAnyAttr || wxMSWDarkMode::IsActive() )
+            //
+            // in dark mode we also need to draw all items ourselves, but not
+            // when auto-sizing the columns, see CDDS_ITEMPREPAINT case below
+            if ( IsVirtual() || m_hasAnyAttr ||
+                    (wxMSWDarkMode::IsActive() && !m_inAutoSize) )
                 return CDRF_NOTIFYITEMDRAW;
             break;
 
         case CDDS_ITEMPREPAINT:
+            // In dark mode we draw the items entirely on our own and we must
+            // do it here rather than when handling CDDS_SUBITEM below because
+            // HandleItemPaint() draws the whole row, including all of its
+            // columns, at once: calling it from the subitem handler would
+            // repeat the same drawing once per column, which is not only
+            // wasteful but also results in visible delays when scrolling
+            // lists with many columns.
+            //
+            // Don't do it while auto-sizing a column however: in this case the
+            // native control sends us this notification for every item, but
+            // only to allow us to select a different font for measuring it, so
+            // painting the entire row here would be useless and would make
+            // setting the column width very slow for big controls (see
+            // #24011). Just fall through to the default handling below, which
+            // takes care of the custom fonts, if any, instead.
+            if ( wxMSWDarkMode::IsActive() && InReportView() && !m_inAutoSize )
+            {
+                const int item = nmcd.dwItemSpec;
+
+                // As below, this message can be received with item == 0 even
+                // for an empty control, so check that the item really exists.
+                if ( item >= 0 && item < GetItemCount() )
+                {
+                    HandleItemPaint(this, pLVCD);
+                    return CDRF_SKIPDEFAULT;
+                }
+            }
+
             // set the text foreground and background colour for listview
             // and icon view, these don't get messages for subitems
             pLVCD->clrText = wxColourToRGB(GetForegroundColour());
@@ -3691,6 +3752,12 @@ void wxListCtrl::OnCharHook(wxKeyEvent& event)
     event.Skip();
 }
 
+void wxListCtrl::OnSysColourChanged(wxSysColourChangedEvent& event)
+{
+    UpdateNativeColours();
+    event.Skip();
+}
+
 void wxListCtrl::DrawSortArrow()
 {
     if ( HasFlag(wxLC_SORT_ASCENDING) || HasFlag(wxLC_SORT_DESCENDING) )
@@ -3742,7 +3809,31 @@ wxListCtrl::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
             // so just ignore them
             if ( (HWND)wParam == ListView_GetHeader(GetHwnd()) )
                 return 0;
-            //else: break
+            break;
+
+        case WM_KEYDOWN:
+        case WM_MOUSEWHEEL:
+        case WM_VSCROLL:
+        case LVM_ENSUREVISIBLE:
+        case LVM_SCROLL:
+            // Scrolling moves the rows drawn as hot by HandleItemPaint()
+            // without repainting them.
+            if ( wxMSWDarkMode::IsActive() && InReportView() )
+            {
+                const long top = GetTopItem();
+                auto const rc =
+                    wxListCtrlBase::MSWWindowProc(nMsg, wParam, lParam);
+                if ( GetTopItem() != top )
+                    Refresh();
+                return rc;
+            }
+            break;
+
+        case WM_SIZE:
+            m_inResize++;
+            auto const rc = wxListCtrlBase::MSWWindowProc(nMsg, wParam, lParam);
+            m_inResize--;
+            return rc;
     }
 
     return wxListCtrlBase::MSWWindowProc(nMsg, wParam, lParam);

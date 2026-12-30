@@ -78,32 +78,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Ubuntu 18.04 wxGTK 2
-            runner: ubuntu-latest
-            container: ubuntu:18.04
+          - name: Ubuntu 26.04 wxGTK 2
+            runner: ubuntu-26.04
             gtk_version: 2
             use_xvfb: true
-          - name: Ubuntu 18.04 wxGTK UTF-8
-            runner: ubuntu-latest
-            container: ubuntu:18.04
+          - name: Ubuntu 26.04 wxGTK UTF-8
+            runner: ubuntu-26.04
             configure_flags: --enable-utf8 --enable-utf8only --enable-monolithic
             use_xvfb: true
-          - name: Ubuntu 18.04 wxGTK 3 static with gcc 4.8
-            runner: ubuntu-latest
+          - name: Ubuntu 20.04 wxGTK gcc 4.8 static compatible 3.0
+            runner: ubuntu-26.04
+            container: ubuntu:20.04
             compiler: g++-4.8
-            container: ubuntu:18.04
-            configure_flags: --disable-shared
+            configure_flags: --enable-compat30 --enable-pch --disable-shared
             allow_extra_warnings: true
             use_xvfb: true
-          - name: Ubuntu 18.04 wxGTK 3 compatible 3.0
-            runner: ubuntu-latest
-            container: ubuntu:18.04
-            configure_flags: --enable-compat30 --enable-pch
-            use_xvfb: true
-          - name: Ubuntu 20.04 wxGTK 3 with clang
-            runner: ubuntu-latest
-            container: ubuntu:20.04
-            compiler: clang++-10
+          - name: Ubuntu 24.04 wxGTK 3 with clang 23
+            runner: ubuntu-24.04
+            compiler: clang++-23
             configure_flags: --disable-sys-libs
             extra_warnings: -Winconsistent-missing-override
             use_xvfb: true
@@ -127,20 +119,18 @@ jobs:
             use_ubsan: true
             use_xvfb: true
             build_out_of_tree_samples: true
-          - name: Ubuntu 18.04 wxX11
-            runner: ubuntu-latest
-            container: ubuntu:18.04
+          - name: Ubuntu 26.04 wxX11
+            runner: ubuntu-26.04
             configure_flags: --with-x11 --disable-stc
             skip_samples: true
-          - name: Ubuntu 18.04 wxDFB
-            runner: ubuntu-latest
-            container: ubuntu:18.04
+          - name: Ubuntu 24.04 wxDFB
+            # This is the latest Ubuntu version that still has DirectFB in its repositories.
+            runner: ubuntu-24.04
             configure_flags: --with-directfb --disable-stc
             skip_samples: true
             allow_warnings: true
-          - name: Ubuntu 18.04 wxQt
-            runner: ubuntu-latest
-            container: ubuntu:18.04
+          - name: Ubuntu 26.04 wxQt
+            runner: ubuntu-26.04
             configure_flags: --with-qt --without-opengl
             skip_samples: true
             use_xvfb: true
@@ -158,16 +148,6 @@ jobs:
           case '${{ matrix.container }}' in
             ubuntu:*)
               export DEBIAN_FRONTEND=noninteractive
-
-              if [ '${{ matrix.container }}' = 'ubuntu:18.04' ]; then
-                # First get the package containing /usr/bin/apt-add-repository.
-                apt-get update -qq
-                apt-get install -qq software-properties-common
-
-                # Git 2.17 in the official repository is too old to checkout
-                # submodules using it, so get a newer version.
-                apt-add-repository ppa:git-core/ppa
-              fi
 
               compiler=${{ matrix.compiler }}
               case "$compiler" in
@@ -189,27 +169,44 @@ jobs:
                   exit 1
               esac
 
+              # Ubuntu servers sometimes fail because of transient network
+              # issues, so retry apt-get commands a few times before giving up.
+              retry_apt()
+              {
+                attempts=5
+                delay=30
+                attempt=1
+
+                while ! "$@"; do
+                  if [[ $attempt -ge $attempts ]]; then
+                    return 1
+                  fi
+
+                  echo "Command failed, retrying in ${delay}s (attempt $((attempt + 1))/$attempts): $*"
+                  attempt=$((attempt + 1))
+                  sleep $delay
+                done
+              }
+              # g++ 4.8, the oldest compiler we support, is not available in
+              # Ubuntu 20.04, but we can't use 18.04 container in which it is
+              # available because the actions we use don't work there, so get
+              # just the compiler packages from 18.04 repository.
+              if [ "$compiler" = 'g++-4.8' ]; then
+                echo 'deb http://archive.ubuntu.com/ubuntu bionic main universe' > /etc/apt/sources.list.d/bionic.list
+              fi
+
+              retry_apt apt-get update -qq
+
               # Explanation for installing some less obvious packages:
               #   - coreutils contains nproc used in proc_count.sh called below.
               #   - xvfb is used for running the GUI tests.
-              apt-get update -qq
-              apt-get install -qq coreutils ${compiler_packages} git make pkg-config sudo xvfb
+              retry_apt apt-get install -qq coreutils ${compiler_packages} git make pkg-config sudo xvfb
 
-              # Checkout action doesn't work under Ubuntu 18.04 any more, so
-              # run checkout manually.
-              git config --global --add safe.directory $GITHUB_WORKSPACE
-              git config --global gc.auto 0
-              git init $GITHUB_WORKSPACE
-              cd $GITHUB_WORKSPACE
-              git remote add origin $GITHUB_SERVER_URL/$GITHUB_REPOSITORY
-              git fetch --depth=1 origin $GITHUB_REF
-              git checkout FETCH_HEAD
-              git submodule update --init --depth=1 --recursive
-              git log -1 --format='%H'
-
-              # We can't easily install Go either, so skip the tests requiring
-              # httpbin.
-              echo WX_TEST_WEBREQUEST_URL=0 >> $GITHUB_ENV
+              # Don't install any other packages from the old repository.
+              if [ -f /etc/apt/sources.list.d/bionic.list ]; then
+                rm /etc/apt/sources.list.d/bionic.list
+                retry_apt apt-get update -qq
+              fi
               ;;
 
             '')
@@ -220,17 +217,21 @@ jobs:
               exit 1
           esac
 
+      - name: Add LLVM repository
+        # The packages from it are installed by before_install.sh below.
+        if: startsWith(matrix.compiler, 'clang++-') && !matrix.container
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          ver=${COMPILER#clang++-}
+          codename=$(lsb_release --codename --short)
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-$ver main" | sudo tee /etc/apt/sources.list.d/llvm.list
+
       - name: Checkout
-        if: matrix.container != 'ubuntu:18.04'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           submodules: 'recursive'
-
-      - name: Install CCache
-        if: matrix.container != 'ubuntu:18.04'
-        uses: hendrikmuhs/ccache-action@v1.2.12
-        with:
-          key: ${{ matrix.name }}
 
       - name: Set up build environment
         run: |
@@ -252,7 +253,8 @@ jobs:
 
               allow_warn_opt="-Wno-error=#warnings"
 
-              export WX_EXTRA_PACKAGES="libc++-dev"
+              ver=${compiler#clang++-}
+              export WX_EXTRA_PACKAGES="clang-$ver libc++-$ver-dev libc++abi-$ver-dev"
               ;;
 
             g++*)
@@ -284,6 +286,13 @@ jobs:
           echo "wxMAKEFILE_CXXFLAGS=$wxMAKEFILE_CXXFLAGS $error_opts" >> $GITHUB_ENV
 
           ./build/tools/before_install.sh
+
+      # This must be done after installing the compiler, as ccache symlinks in
+      # /usr/lib/ccache are only created for the compilers installed before it.
+      - name: Install CCache
+        uses: hendrikmuhs/ccache-action@v1.2.23
+        with:
+          key: ${{ matrix.name }}
 
       - name: Show build environment
         run: |
@@ -370,8 +379,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.debug_tests }}
 
       - name: Setup Go
-        if: matrix.container != 'ubuntu:18.04'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1'
           cache: false
@@ -436,8 +444,8 @@ jobs:
 
             # Running all tests at once fails, apparently due to running out of
             # memory when using ASAN, work around this problem by excluding
-            # RichTextCtrlTestCase whose Table sub-test seems to be problematic.
-            wx_tests_selection='~[.] ~RichTextCtrlTestCase'
+            # the wxRichTextCtrl tests, of which Table seems to be problematic.
+            wx_tests_selection='~[.] ~RichTextCtrl::*'
           fi
 
           if [ ${{ matrix.use_ubsan }} ]; then

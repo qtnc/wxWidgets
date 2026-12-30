@@ -32,11 +32,13 @@
 #include "wx/log.h"
 #include "wx/gtk/private/webview_webkit2_extension.h"
 #include "wx/gtk/private/string.h"
+#include "wx/weakref.h"
 #include "wx/gtk/private/webkit.h"
 #include "wx/gtk/private/error.h"
 #include "wx/gtk/private/object.h"
 #include "wx/gtk/private/variant.h"
 #include "wx/private/jsscriptwrapper.h"
+#include "wx/scopedptr.h"
 #include <webkit2/webkit2.h>
 #include <JavaScriptCore/JSValueRef.h>
 #include <JavaScriptCore/JSStringRef.h>
@@ -408,6 +410,57 @@ wxgtk_webview_webkit_script_message_received(WebKitUserContentManager *WXUNUSED(
     webKitCtrl->HandleWindowEvent(event);
 }
 
+#if WEBKIT_CHECK_VERSION(2, 20, 0)
+
+static void
+wxgtk_webview_webkit_web_process_terminated(WebKitWebView *WXUNUSED(web_view),
+                                            WebKitWebProcessTerminationReason reason,
+                                            wxWebViewWebKit *webKitCtrl)
+{
+    // The page won't finish loading if it was being loaded.
+    webKitCtrl->m_busy = false;
+
+    wxString explanation;
+    switch ( reason )
+    {
+        case WEBKIT_WEB_PROCESS_CRASHED:
+            explanation = _("The web content process crashed.");
+            break;
+
+        case WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT:
+            explanation = _("The web content process was terminated because "
+                            "it used too much memory.");
+            break;
+
+#if WEBKIT_CHECK_VERSION(2, 34, 0)
+        case WEBKIT_WEB_PROCESS_TERMINATED_BY_API:
+            explanation = _("The web content process was terminated.");
+            break;
+#endif // WebKit 2.34+
+    }
+
+    if ( explanation.empty() )
+        explanation = _("The web content process exited unexpectedly.");
+
+    webKitCtrl->NotifyWebViewFailed(explanation);
+}
+
+#else // WebKit < 2.20
+
+static gboolean
+wxgtk_webview_webkit_web_process_crashed(WebKitWebView *WXUNUSED(web_view),
+                                         wxWebViewWebKit *webKitCtrl)
+{
+    webKitCtrl->m_busy = false;
+
+    webKitCtrl->NotifyWebViewFailed(_("The web content process crashed."));
+
+    // Don't prevent the default handling from taking place.
+    return FALSE;
+}
+
+#endif // WebKit 2.20+/older
+
 static void wxgtk_webview_webkit_close (WebKitWebView *WXUNUSED(web_view),
                                         wxWebViewWebKit *webKitCtrl)
 {
@@ -423,11 +476,16 @@ class wxReadyToShowParams
 public:
     wxWebViewWebKit* childWebView;
     wxWebViewWebKit* parentWebView;
+    gulong handlerId = 0;
 };
 
 static void wxgtk_webview_webkit_ready_to_show (WebKitWebView *web_view,
                                                 wxReadyToShowParams *params)
 {
+    // This handler must not be called more than once as it deletes params, so
+    // disconnect it immediately.
+    g_signal_handler_disconnect(web_view, params->handlerId);
+
     wxWebViewWindowFeaturesWebKit features(params->childWebView, web_view);
     wxWebViewEvent event(wxEVT_WEBVIEW_NEWWINDOW_FEATURES,
                          params->parentWebView->GetId(),
@@ -437,6 +495,19 @@ static void wxgtk_webview_webkit_ready_to_show (WebKitWebView *web_view,
     event.SetClientData(&features);
     params->parentWebView->HandleWindowEvent(event);
     delete params;
+}
+
+static void
+wxgtk_webview_webkit_download_started(WebKitWebContext*, WebKitDownload* download,
+                                     wxWebViewWebKit* webKitCtrl)
+{
+    // two wxWebView instances can share the same WebKit context:
+    if (webkit_download_get_web_view(download) != webKitCtrl->GetNativeBackend())
+        return;
+
+    const char* uri = webkit_uri_request_get_uri(webkit_download_get_request(download));
+    if (!wxWebViewShouldDownload(*webKitCtrl, wxString::FromUTF8(uri)))
+        webkit_download_cancel(download);
 }
 
 static gboolean
@@ -494,15 +565,14 @@ wxgtk_webview_webkit_uri_scheme_request_cb(WebKitURISchemeRequest *request,
     {
         const wxString uri = wxString::FromUTF8(webkit_uri_scheme_request_get_uri(request));
 
-        wxFSFile* file = handler->GetFile(uri);
+        wxScopedPtr<wxFSFile> file(handler->GetFile(uri));
         if(file)
         {
             gint64 length = file->GetStream()->GetLength();
             guint8 *data = g_new(guint8, length);
             file->GetStream()->Read(data, length);
-            GInputStream *stream = g_memory_input_stream_new_from_data(data,
-                                                                       length,
-                                                                       g_free);
+            wxGtkObject<GInputStream>
+                stream(g_memory_input_stream_new_from_data(data, length, g_free));
             wxString mime = file->GetMimeType();
             webkit_uri_scheme_request_finish(request, stream, length, mime.utf8_str());
         }
@@ -596,21 +666,51 @@ static bool CheckDirectoryForWebExt(const wxString& dirname)
     return false;
 }
 
-static bool TrySetWebExtensionsDirectory(WebKitWebContext *context, const wxString& dir)
-{
-    if (dir.empty() || !CheckDirectoryForWebExt(dir))
-        return false;
-
-    webkit_web_context_set_web_extensions_directory(context, dir.utf8_str());
-    return true;
-}
-
 static wxString GetStandardWebExtensionsDir()
 {
     wxString dir = wxDynamicLibrary::GetPluginsDirectory();
     if ( !dir.empty() )
         dir += "/web-extensions";
     return dir;
+}
+
+// Look for the directory containing our web extension, return empty string if
+// it couldn't be found.
+static wxString FindWebExtensionsDir()
+{
+    // Try the location it is supposed to be normally installed in first.
+    const wxString& standardDir = GetStandardWebExtensionsDir();
+    if ( !standardDir.empty() && CheckDirectoryForWebExt(standardDir) )
+        return standardDir;
+
+    // These relative locations are used as fallbacks to allow running
+    // the tests and sample using wxWebView before installing it.
+    wxString exepath = wxFileName(wxStandardPaths::Get().GetExecutablePath()).GetPath();
+    if ( !exepath.empty() )
+    {
+        wxString const directories[] =
+        {
+            exepath + "/..",
+            exepath + "/../..",
+            exepath,
+        };
+
+        for ( size_t n = 0; n < WXSIZEOF(directories); ++n )
+        {
+            if ( CheckDirectoryForWebExt(directories[n]) )
+                return directories[n];
+        }
+    }
+
+    return wxString();
+}
+
+// Return the directory containing the web extension, searching for it only
+// once, as the result can't change while the program is running.
+static const wxString& GetWebExtensionsDir()
+{
+    static const wxString s_dir = FindWebExtensionsDir();
+    return s_dir;
 }
 
 static void
@@ -620,29 +720,9 @@ wxgtk_initialize_web_extensions(WebKitWebContext *context,
     const char *address = g_dbus_server_get_client_address(dbusServer);
     wxGtkVariant user_data(g_variant_new("(s)", address));
 
-    // Try to setup extension loading from the location it is supposed to be
-    // normally installed in.
-    if ( !TrySetWebExtensionsDirectory(context, GetStandardWebExtensionsDir()) )
-    {
-        // These relative locations are used as fallbacks to allow running
-        // the tests and sample using wxWebView before installing it.
-        wxString exepath = wxFileName(wxStandardPaths::Get().GetExecutablePath()).GetPath();
-        if ( !exepath.empty() )
-        {
-            wxString const directories[] =
-            {
-                exepath + "/..",
-                exepath + "/../..",
-                exepath + "/lib",
-            };
-
-            for ( size_t n = 0; n < WXSIZEOF(directories); ++n )
-            {
-                if ( TrySetWebExtensionsDirectory(context, directories[n]) )
-                    break;
-            }
-        }
-    }
+    const wxString& dir = GetWebExtensionsDir();
+    if ( !dir.empty() )
+        webkit_web_context_set_web_extensions_directory(context, dir.utf8_str());
 
     webkit_web_context_set_web_extensions_initialization_user_data(context,
                                                                    user_data.Release());
@@ -701,6 +781,15 @@ wxgtk_authorize_authenticated_peer_cb(GDBusAuthObserver *,
     return wxgtk_dbus_peer_is_authorized(credentials);
 }
 
+static gboolean
+wxgtk_extension_wait_timeout(void* data)
+{
+    *static_cast<bool*>(data) = true;
+
+    // return FALSE to remove this timeout
+    return FALSE;
+}
+
 } // extern "C"
 
 //-----------------------------------------------------------------------------
@@ -709,6 +798,15 @@ wxgtk_authorize_authenticated_peer_cb(GDBusAuthObserver *,
 class wxWebViewConfigurationImplWebKit : public wxWebViewConfigurationImpl
 {
 public:
+    ~wxWebViewConfigurationImplWebKit()
+    {
+        // The context holds a reference to the data manager, so release it first.
+        // Also, use g_clear_object instead of g_object_unref in case they were not initialized.
+        g_clear_object(&m_webContext);
+#ifdef wxHAVE_WEBKIT_WEBSITE_DATA_MANAGER
+        g_clear_object(&m_websiteDataManager);
+#endif
+    }
 
 #ifdef wxHAVE_WEBKIT_WEBSITE_DATA_MANAGER
     wxString GetDataPath() const override
@@ -770,6 +868,7 @@ private:
 #ifdef wxHAVE_WEBKIT_EPHEMERAL_CONTEXT
         if (!m_persistentStorage)
         {
+            // transfer full
             m_webContext = webkit_web_context_new_ephemeral();
             return m_webContext;
         }
@@ -778,27 +877,36 @@ private:
 #ifdef wxHAVE_WEBKIT_WEBSITE_DATA_MANAGER
         if (wx_check_webkit_version(2, 10, 0))
         {
-            gchar* cachePath = nullptr;
-            gchar* dataPath = nullptr;
+            wxGtkString cachePath(nullptr);
+            wxGtkString dataPath(nullptr);
             if (!m_dataPath.empty())
             {
                 wxFileName configCachePath = wxFileName::DirName(m_dataPath);
                 configCachePath.AppendDir("cache");
-                cachePath = g_strdup(configCachePath.GetPath().utf8_str());
+                cachePath = wxGtkString(g_strdup(configCachePath.GetPath().utf8_str()));
                 wxFileName configDataPath = wxFileName::DirName(m_dataPath);
                 configDataPath.AppendDir("data");
-                dataPath = g_strdup(configDataPath.GetPath().utf8_str());
+                dataPath = wxGtkString(g_strdup(configDataPath.GetPath().utf8_str()));
             }
 
+            // transfer full
             m_websiteDataManager = webkit_website_data_manager_new(
-                "base-cache-directory", cachePath,
-                "base-data-directory", dataPath,
+                "base-cache-directory", cachePath.c_str(),
+                "base-data-directory", dataPath.c_str(),
                 nullptr);
+            // transfer full
             m_webContext = webkit_web_context_new_with_website_data_manager(m_websiteDataManager);
         }
         else
 #endif
+        {
+            // transfer none
             m_webContext = webkit_web_context_get_default();
+
+            // transfer none, so add a ref count
+            g_object_ref(m_webContext);
+        }
+
         return m_webContext;
     }
 
@@ -862,14 +970,19 @@ wxWebViewWebKit::wxWebViewWebKit(WebKitWebView* parentWebView, wxWebViewWebKit* 
 {
     m_web_view = (WebKitWebView*) webkit_web_view_new_with_related_view(parentWebView);
     m_dbusServer = nullptr;
-    m_extension = nullptr;
+
+    // Related views share the web process of the parent view, so the web
+    // extension running in it is already connected to the parent and won't
+    // connect to us: just reuse the parent connection.
+    m_extension = parentWebViewCtrl->m_extension
+                    ? G_DBUS_PROXY(g_object_ref(parentWebViewCtrl->m_extension))
+                    : nullptr;
 
     wxReadyToShowParams* params = new wxReadyToShowParams();
     params->childWebView = this;
     params->parentWebView = parentWebViewCtrl;
-
-    g_signal_connect(m_web_view, "ready-to-show",
-                     G_CALLBACK(wxgtk_webview_webkit_ready_to_show), params);
+    params->handlerId = g_signal_connect(m_web_view, "ready-to-show",
+                                         G_CALLBACK(wxgtk_webview_webkit_ready_to_show), params);
 }
 
 wxWebViewWebKit::wxWebViewWebKit(const wxWebViewConfiguration &config):
@@ -888,8 +1001,6 @@ bool wxWebViewWebKit::Create(wxWindow *parent,
                       long style,
                       const wxString& name)
 {
-    m_dbusServer = nullptr;
-    m_extension = nullptr;
     m_busy = false;
     m_guard = false;
     FindClear();
@@ -907,18 +1018,22 @@ bool wxWebViewWebKit::Create(wxWindow *parent,
         return false;
     }
 
-    SetupWebExtensionServer();
-    g_signal_connect(m_config.GetNativeConfiguration(),
-                     "initialize-web-extensions",
-                     G_CALLBACK(wxgtk_initialize_web_extensions),
-                     m_dbusServer);
-
     if (!isChildWebView)
+    {
+        // Child web views reuse the extension connection of their parent.
+        SetupWebExtensionServer();
+        g_signal_connect(m_config.GetNativeConfiguration(),
+                         "initialize-web-extensions",
+                         G_CALLBACK(wxgtk_initialize_web_extensions),
+                         m_dbusServer);
+
 #ifdef wxHAVE_WEBKIT_WEBSITE_DATA_MANAGER
         m_web_view = WEBKIT_WEB_VIEW(webkit_web_view_new_with_context(WEBKIT_WEB_CONTEXT(m_config.GetNativeConfiguration())));
 #else
         m_web_view = WEBKIT_WEB_VIEW(webkit_web_view_new());
 #endif
+    }
+
     GTKCreateScrolledWindowWith(GTK_WIDGET(m_web_view));
     g_object_ref(m_widget);
 
@@ -928,6 +1043,8 @@ bool wxWebViewWebKit::Create(wxWindow *parent,
     g_signal_connect(m_web_view, "decide-policy",
                      G_CALLBACK(wxgtk_webview_webkit_decide_policy),
                      this);
+    g_signal_connect(webkit_web_view_get_context(m_web_view), "download-started",
+                     G_CALLBACK(wxgtk_webview_webkit_download_started), this);
 
     g_signal_connect(m_web_view, "load-failed",
                      G_CALLBACK(wxgtk_webview_webkit_load_failed), this);
@@ -949,6 +1066,16 @@ bool wxWebViewWebKit::Create(wxWindow *parent,
 
     g_signal_connect(m_web_view, "close",
                      G_CALLBACK(wxgtk_webview_webkit_close), this);
+
+#if WEBKIT_CHECK_VERSION(2, 20, 0)
+    g_signal_connect(m_web_view, "web-process-terminated",
+                     G_CALLBACK(wxgtk_webview_webkit_web_process_terminated),
+                     this);
+#else
+    g_signal_connect(m_web_view, "web-process-crashed",
+                     G_CALLBACK(wxgtk_webview_webkit_web_process_crashed),
+                     this);
+#endif
 
     WebKitFindController* findctrl = webkit_web_view_get_find_controller(m_web_view);
     g_signal_connect(findctrl, "counted-matches",
@@ -976,7 +1103,15 @@ bool wxWebViewWebKit::Create(wxWindow *parent,
 wxWebViewWebKit::~wxWebViewWebKit()
 {
     if (m_web_view)
+    {
         GTKDisconnect(m_web_view);
+        GTKDisconnect(webkit_web_view_get_context(m_web_view));
+
+        // The user content manager may outlive this object, so ensure that
+        // our script message handlers are not called after its destruction.
+        GTKDisconnect(webkit_web_view_get_user_content_manager(m_web_view));
+    }
+
     if (m_dbusServer)
     {
         g_dbus_server_stop(m_dbusServer);
@@ -1232,15 +1367,15 @@ static void wxgtk_can_execute_editing_command_cb(GObject*,
 
 bool wxWebViewWebKit::CanExecuteEditingCommand(const gchar* command) const
 {
-    GAsyncResult *result = nullptr;
+    wxGtkObject<GAsyncResult> result;
     webkit_web_view_can_execute_editing_command(m_web_view,
                                                 command,
                                                 nullptr,
                                                 wxgtk_can_execute_editing_command_cb,
-                                                &result);
+                                                result.Out());
 
     GMainContext *main_context = g_main_context_get_thread_default();
-    while (!result)
+    while (!result.get())
     {
         g_main_context_iteration(main_context, TRUE);
     }
@@ -1248,7 +1383,6 @@ bool wxWebViewWebKit::CanExecuteEditingCommand(const gchar* command) const
     gboolean can_execute = webkit_web_view_can_execute_editing_command_finish(m_web_view,
                                                                               result,
                                                                               nullptr);
-    g_object_unref(result);
 
     return can_execute != 0;
 }
@@ -1341,13 +1475,13 @@ wxString wxWebViewWebKit::GetPageSource() const
         return wxString();
     }
 
-    GAsyncResult *result = nullptr;
+    wxGtkObject<GAsyncResult> result;
     webkit_web_resource_get_data(resource, nullptr,
                                  wxgtk_web_resource_get_data_cb,
-                                 &result);
+                                 result.Out());
 
     GMainContext *main_context = g_main_context_get_thread_default();
-    while (!result)
+    while (!result.get())
     {
         g_main_context_iteration(main_context, TRUE);
     }
@@ -1355,15 +1489,11 @@ wxString wxWebViewWebKit::GetPageSource() const
     size_t length;
     guchar *source = webkit_web_resource_get_data_finish(resource, result,
                                                          &length, nullptr);
-    if (result)
-    {
-        g_object_unref(result);
-    }
 
     if (source)
     {
         const wxString& wxs = wxString::FromUTF8((const char*)source, length);
-        free(source);
+        g_free(source);
         return wxs;
     }
     return wxString();
@@ -1413,9 +1543,8 @@ void wxWebViewWebKit::DoSetPage(const wxString& html, const wxString& baseUri)
 
 void wxWebViewWebKit::Print()
 {
-    WebKitPrintOperation* printop = webkit_print_operation_new(m_web_view);
+    wxGtkObject<WebKitPrintOperation> printop(webkit_print_operation_new(m_web_view));
     webkit_print_operation_run_dialog(printop, nullptr);
-    g_object_unref(printop);
 }
 
 #if wxUSE_PRINTING_ARCHITECTURE
@@ -1461,8 +1590,9 @@ GtkPaperSize* wxWebViewGetGtkPaperSize(wxPaperSize paperId)
     wxSize paperSizeTenthsMM = wxThePrintPaperDatabase->GetSize(paperId);
     if (paperSizeTenthsMM.x > 0 && paperSizeTenthsMM.y > 0)
     {
+        // "custom" is the internal name; "Custom" is the user-visible label
         return gtk_paper_size_new_custom(
-            "custom", "Custom",
+            "custom", _("Custom").utf8_str(),
             paperSizeTenthsMM.x / 10.0, paperSizeTenthsMM.y / 10.0,
             GTK_UNIT_MM);
     }
@@ -1473,32 +1603,33 @@ GtkPaperSize* wxWebViewGetGtkPaperSize(wxPaperSize paperId)
 
 } // anonymous namespace
 
-void wxWebViewWebKit::Print(const wxPrintData& printData, int WXUNUSED(flags))
+static void wxApplyPrintData(WebKitPrintOperation* printop,
+                             GtkPrintSettings* settings,
+                             const wxPrintData& printData)
 {
-    wxGtkObject<WebKitPrintOperation> printop(webkit_print_operation_new(m_web_view));
-
-    // Use GtkPageSetup for paper size and orientation
     wxGtkObject<GtkPageSetup> pageSetup(gtk_page_setup_new());
-
     gtk_page_setup_set_orientation(pageSetup,
         printData.GetOrientation() == wxLANDSCAPE
             ? GTK_PAGE_ORIENTATION_LANDSCAPE
             : GTK_PAGE_ORIENTATION_PORTRAIT);
-
     GtkPaperSize* paperSize = wxWebViewGetGtkPaperSize(printData.GetPaperId());
     gtk_page_setup_set_paper_size_and_default_margins(pageSetup, paperSize);
     gtk_paper_size_free(paperSize);
-
     webkit_print_operation_set_page_setup(printop, pageSetup);
-
-    // Use GtkPrintSettings for copies, collation, duplex, color
-    wxGtkObject<GtkPrintSettings> settings(gtk_print_settings_new());
 
     int copies = printData.GetNoCopies();
     if (copies > 0)
         gtk_print_settings_set_n_copies(settings, copies);
-
     gtk_print_settings_set_collate(settings, printData.GetCollate());
+}
+
+void wxWebViewWebKit::Print(const wxPrintData& printData, int WXUNUSED(flags))
+{
+    wxGtkObject<WebKitPrintOperation> printop(webkit_print_operation_new(m_web_view));
+
+    wxGtkObject<GtkPrintSettings> settings(gtk_print_settings_new());
+
+    wxApplyPrintData(printop, settings, printData);
 
     switch (printData.GetDuplex())
     {
@@ -1518,6 +1649,97 @@ void wxWebViewWebKit::Print(const wxPrintData& printData, int WXUNUSED(flags))
     webkit_print_operation_set_print_settings(printop, settings);
 
     webkit_print_operation_run_dialog(printop, nullptr);
+}
+#endif // wxUSE_PRINTING_ARCHITECTURE
+
+struct wxWebViewGtkPDFData
+{
+    wxWebViewGtkPDFData(wxWebViewWebKit* webView_,
+                        const wxString& filePath_,
+                        WebKitPrintOperation* printop_)
+        : webView(webView_), filePath(filePath_), printop(printop_) {}
+
+    wxWeakRef<wxWebViewWebKit> webView;
+    wxString filePath;
+    wxGtkObject<WebKitPrintOperation> printop;
+};
+
+static void wxDoHandlePDFResult(gpointer user_data, int success)
+{
+    wxWebViewGtkPDFData* data = static_cast<wxWebViewGtkPDFData*>(user_data);
+    if (data->webView)
+    {
+        wxWebViewEvent event(wxEVT_WEBVIEW_PDF_SAVED, data->webView->GetId(),
+                             data->filePath, wxString());
+        event.SetInt(success);
+        event.SetEventObject(data->webView);
+        data->webView->HandleWindowEvent(event);
+    }
+    delete data;
+}
+
+extern "C"
+{
+
+static void
+wxgtk_webview_webkit_pdf_finished(WebKitPrintOperation*,
+                                  gpointer user_data)
+{
+    wxDoHandlePDFResult(user_data, 1);
+}
+
+static void
+wxgtk_webview_webkit_pdf_failed(WebKitPrintOperation*,
+                                GError*,
+                                gpointer user_data)
+{
+    wxDoHandlePDFResult(user_data, 0);
+}
+
+} // extern "C"
+
+static bool wxDoStartPDFPrint(wxWebViewWebKit* webView,
+                               const wxString& filePath,
+                               const void* printData = nullptr)
+{
+    wxGtkString uri(g_filename_to_uri(filePath.utf8_str(), nullptr, nullptr));
+    if (!uri)
+        return false;
+
+    // Not a wxGtkObject; ownership passes to wxWebViewGtkPDFData below
+    WebKitPrintOperation* printop = webkit_print_operation_new(
+        static_cast<WebKitWebView*>(webView->GetNativeBackend()));
+
+    wxGtkObject<GtkPrintSettings> settings(gtk_print_settings_new());
+    // Do NOT translate this; this is the name of the "printer" that GTK looks up
+    gtk_print_settings_set_printer(settings, "Print to File");
+    gtk_print_settings_set(settings, GTK_PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf");
+    gtk_print_settings_set(settings, GTK_PRINT_SETTINGS_OUTPUT_URI, uri);
+
+#if wxUSE_PRINTING_ARCHITECTURE
+    if (printData)
+        wxApplyPrintData(printop, settings, *static_cast<const wxPrintData*>(printData));
+#endif
+
+    webkit_print_operation_set_print_settings(printop, settings);
+
+    wxWebViewGtkPDFData* data = new wxWebViewGtkPDFData{webView, filePath, printop};
+    g_signal_connect(printop, "finished", G_CALLBACK(wxgtk_webview_webkit_pdf_finished), data);
+    g_signal_connect(printop, "failed", G_CALLBACK(wxgtk_webview_webkit_pdf_failed), data);
+
+    webkit_print_operation_print(printop);
+    return true;
+}
+
+bool wxWebViewWebKit::PrintToPDF(const wxString& filePath)
+{
+    return wxDoStartPDFPrint(this, filePath);
+}
+
+#if wxUSE_PRINTING_ARCHITECTURE
+bool wxWebViewWebKit::PrintToPDF(const wxString& filePath, const wxPrintData& printData)
+{
+    return wxDoStartPDFPrint(this, filePath, &printData);
 }
 #endif // wxUSE_PRINTING_ARCHITECTURE
 
@@ -1743,11 +1965,17 @@ bool wxWebViewWebKit::AddScriptMessageHandler(const wxString& name)
         return false;
 
     WebKitUserContentManager *ucm = webkit_web_view_get_user_content_manager(m_web_view);
-    g_signal_connect(ucm, wxString::Format("script-message-received::%s", name).utf8_str(),
-                     G_CALLBACK(wxgtk_webview_webkit_script_message_received), this);
     bool res = webkit_user_content_manager_register_script_message_handler(ucm, name.utf8_str());
     if (res)
     {
+        m_scriptMessageHandlers[name] = g_signal_connect
+            (
+                ucm,
+                wxString::Format("script-message-received::%s", name).utf8_str(),
+                G_CALLBACK(wxgtk_webview_webkit_script_message_received),
+                this
+            );
+
         // Make webkit message handler available under common name
         wxString js = wxString::Format("window.%s = window.webkit.messageHandlers.%s;",
                 name, name);
@@ -1760,8 +1988,18 @@ bool wxWebViewWebKit::AddScriptMessageHandler(const wxString& name)
 
 bool wxWebViewWebKit::RemoveScriptMessageHandler(const wxString& name)
 {
+    const auto it = m_scriptMessageHandlers.find(name);
+    if ( it == m_scriptMessageHandlers.end() )
+        return false;
+
     WebKitUserContentManager *ucm = webkit_web_view_get_user_content_manager(m_web_view);
     webkit_user_content_manager_unregister_script_message_handler(ucm, name.utf8_str());
+
+    // Also disconnect the signal handler connected by AddScriptMessageHandler()
+    // to avoid connecting it twice if the same handler is added again.
+    g_signal_handler_disconnect(ucm, it->second);
+    m_scriptMessageHandlers.erase(it);
+
     return true;
 }
 
@@ -1789,6 +2027,7 @@ void wxWebViewWebKit::RemoveAllUserScripts()
 }
 
 
+#if wxUSE_DATETIME
 #ifdef wxHAVE_WEBKIT_WEBSITE_DATA_MANAGER_CLEAR
 static void
 wxgtk_webview_webkit_clear_data_ready(GObject *,
@@ -1879,6 +2118,7 @@ bool wxWebViewWebKit::ClearBrowsingData(int types, wxDateTime since)
 #endif
     return false;
 }
+#endif // wxUSE_DATETIME
 
 void wxWebViewWebKit::RegisterHandler(wxSharedPtr<wxWebViewHandler> handler)
 {
@@ -2038,11 +2278,47 @@ void wxWebViewWebKit::SetupWebExtensionServer()
 
 GDBusProxy *wxWebViewWebKit::GetExtensionProxy() const
 {
-    if (!m_extension)
+    if (m_extension)
+        return m_extension;
+
+    const wxString& dir = GetWebExtensionsDir();
+    if (dir.empty())
     {
         g_warning("Web extension not found in \"%s\", "
                   "some wxWebView functionality will be not available",
                   (const char*)GetStandardWebExtensionsDir().utf8_str());
+        return nullptr;
+    }
+
+    if (m_dbusServer && !m_alreadyWaitedForExtension)
+    {
+        // The extension connects to our D-Bus server asynchronously and this
+        // may not have happened yet if the web process has been launched only
+        // recently, so give it some time to do it.
+        m_alreadyWaitedForExtension = true;
+
+        // The timeout is chosen arbitrarily, but should be enough, knowing
+        // that typically the extension connects in ~120ms.
+        bool timedOut = false;
+        const guint timeoutId = g_timeout_add(2000,
+                                              wxgtk_extension_wait_timeout,
+                                              &timedOut);
+
+        GMainContext *main_context = g_main_context_get_thread_default();
+        while (!m_extension && !timedOut)
+        {
+            g_main_context_iteration(main_context, TRUE);
+        }
+
+        if (!timedOut)
+            g_source_remove(timeoutId);
+    }
+
+    if (!m_extension)
+    {
+        g_warning("Web extension loaded from \"%s\" is not connected, "
+                  "some wxWebView functionality will be not available",
+                  (const char*)dir.utf8_str());
     }
     return m_extension;
 }

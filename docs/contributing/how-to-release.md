@@ -10,7 +10,8 @@ been broken since the last stable release.
 Instructions:
 
 1. Get [the tools](https://sourceware.org/libabigail/). Under Debian and
-   derived systems `apt install abigail-tools` can be used.
+   derived systems `apt install abigail-tools` can be used, under openSUSE
+   `zypper install libabigail-tools`.
 1. Build the old (vX.Y.Z-1) library with `-g` option, i.e. configure it
    with `--enable-debug`. For convenience, let's assume it's built in "$old"
    subdirectory.
@@ -24,8 +25,17 @@ Instructions:
    reports: `for l in $old/*.abi; do abidiff $l -new $new/$(basename $l); done`.
 1. If everything is good, update the ABI files in `$old` with the `$new` ones.
 
-See also `build/elfabi/check_all.sh` which checks the ABI of the newly built
-libraries and is simpler to use if there is no need to update the ABI files.
+Note that this is done automatically by `abi_check.yml` CI workflow, which
+builds the first stable release of the branch, generates its ABI descriptions
+using `build/elfabi/generate_all.sh` and checks the newly built libraries
+against them using `build/elfabi/check_all.sh`, so normally it's enough to
+check its results.
+
+Before the first stable release of the branch, set `wxABI_BASELINE` variable
+in the repository settings to the tag of the first release candidate to check
+for ABI changes during the release preparation. If the ABI is changed
+intentionally, update this variable to the commit making the change, and
+delete it after making the stable release.
 
 ### Checking under MSW systems.
 
@@ -62,12 +72,20 @@ update the README with the details of the changes first.
 
 Here is the list of the files, for reference:
 * Update `docs/readme.txt`: version needs to be changed, content updated.
-* Update `docs/release.md`: also version and reset SHA-1 sums to zeroes.
+* Update `docs/release.md`: also version and reset checksums to zeroes.
 * Update `docs/changes.txt`: update the date on the release line.
 * Update the date in the manual (`docs/doxygen/mainpages/manual.h`).
 * Update the release announcement post in `docs/publicity/announce.txt`.
 * Update `docs/msw/binaries.md`: at least the version, but possibly also
   the list of supported compilers.
+* For the release candidates only: define `wxRELEASE_SUFFIX` as e.g. `" RC1"`
+  in `include/wx/version.h` and append the same suffix to `wxVERSION_STRING`
+  there. Don't forget to revert both changes after the release.
+
+Extra steps when major or minor version changes:
+
+* Update `DOCSET_BUNDLE_ID` in `docs/doxygen/Doxyfile`.
+* Update `docs/index.md` in the website repository.
 
 Commit the changes and tag the release using your GPG key:
 
@@ -80,9 +98,9 @@ Commit the changes and tag the release using your GPG key:
 
 Go to https://github.com/wxWidgets/wxWidgets/actions/workflows/make_release.yml
 and use the "Run workflow" button to manually run this workflow for the
-appropriate branch (either `master` or `3.2` currently). This will create a new
-draft release that can be found in the release list or you can see its exact
-URL in the output of the "Add Files to the Release" workflow step.
+appropriate branch. This will create a new draft release that can be found in
+the release list or you can see its exact URL in the output of the "Add Files
+to the Release" workflow step.
 
 On the release page, use the "Edit" button to manually move the checksums at
 the very end of the announcement text to their correct locations (i.e. replace
@@ -131,7 +149,8 @@ Update https://www.wxwidgets.org:
 * Push the changes (or create the PR with them) to GitHub. Note that this will
   trigger the site rebuild which will fail if the release statistics are not
   available yet, so make sure to publish the release on GitHub first (or wait
-  an hour for the next scheduled site rebuild to happen).
+  an hour for the next scheduled site rebuild to happen). Also check that the
+  workflow actually ran as GitHub disables it after 60 days of inactivity.
 * If this is a new minor release, update `docs/index.md` to add a link to the
   documentation for the new branch and update the existing links descriptions.
 
@@ -147,8 +166,8 @@ For major releases, submit the announcement to https://slashdot.org/submission
 
 ## Post-Release Steps
 
-* Update the SHA-1 sums in `docs/release.md` using the checksums from the release
-  announcement, then commit the changes.
+* Update the checksums in `docs/release.md` using the checksums from the
+  release announcement, then commit the changes.
 
 * Mark the milestone corresponding to the release as completed at
   https://github.com/wxWidgets/wxWidgets/milestones

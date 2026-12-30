@@ -29,6 +29,10 @@
 #include "wx/calctrl.h"
 
 #include "wx/msw/private/datecontrols.h"
+#include "wx/msw/private/custompaint.h"
+#include "wx/msw/private/darkmode.h"
+#include "wx/renderer.h"
+#include <uxtheme.h>
 
 // ----------------------------------------------------------------------------
 // constants
@@ -504,6 +508,54 @@ void wxCalendarCtrl::MSWOnClick(wxMouseEvent& event)
     SetFocus();
 
     event.Skip();
+}
+
+void wxCalendarCtrl::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+{
+    // Disable visual themes so that MCM_SETCOLOR takes effect.
+    support.themeName = L"";
+    support.themeId = L"";
+}
+
+void wxCalendarCtrl::MSWSetDarkOrLightMode()
+{
+    wxCalendarCtrlBase::MSWSetDarkOrLightMode();
+
+    // Set colours in light mode too, to set the proper MCSC_BACKGROUND
+    // colour. In dark mode, MSWGetDarkModeSupport() disables visual themes
+    // and this call sets all colours. In light mode, visual themes are
+    // enabled and this call affects MCSC_BACKGROUND only.
+    wxMSWDarkMode::CalendarSetColour(m_hWnd);
+
+    // With visual themes disabled, the control is a bit narrower and taller.
+    InvalidateBestSize();
+    // Update any sizer.
+    SendSizeEventToParent();
+}
+
+bool wxCalendarCtrl::MSWHandleMessage(WXLRESULT* result, WXUINT message,
+    WXWPARAM wParam, WXLPARAM lParam)
+{
+    if ( wxMSWDarkMode::IsActive() )
+    {
+        switch ( message )
+        {
+            case WM_PAINT:
+                wxMSWDarkMode::CalendarPaint(m_hWnd, m_oldWndProc,
+                                             m_mousePos,
+                                             m_marks | m_holidays);
+                *result = 0;
+                return true;
+
+            case WM_MOUSELEAVE:
+            case WM_MOUSEMOVE:
+                wxMSWDarkMode::CalendarMouseEvent(m_hWnd, message, lParam,
+                                                  m_mousePos);
+                break;
+        }
+    }
+
+    return wxCalendarCtrlBase::MSWHandleMessage(result, message, wParam, lParam);
 }
 
 #endif // wxUSE_CALENDARCTRL

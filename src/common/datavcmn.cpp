@@ -185,6 +185,9 @@ bool wxDataViewModel::ItemDeleted( const wxDataViewItem &parent, const wxDataVie
 
 bool wxDataViewModel::ItemChanged( const wxDataViewItem &item )
 {
+    // The root item is never shown, so it can't change.
+    wxCHECK_MSG( item.IsOk(), false, "changed item must be valid" );
+
     bool ret = true;
 
     wxDataViewModelNotifiers::iterator iter;
@@ -230,6 +233,11 @@ bool wxDataViewModel::ItemsDeleted( const wxDataViewItem &parent, const wxDataVi
 
 bool wxDataViewModel::ItemsChanged( const wxDataViewItemArray &items )
 {
+    for ( const auto& item : items )
+    {
+        wxCHECK_MSG( item.IsOk(), false, "changed items must be valid" );
+    }
+
     bool ret = true;
 
     wxDataViewModelNotifiers::iterator iter;
@@ -245,6 +253,8 @@ bool wxDataViewModel::ItemsChanged( const wxDataViewItemArray &items )
 
 bool wxDataViewModel::ValueChanged( const wxDataViewItem &item, unsigned int col )
 {
+    wxCHECK_MSG( item.IsOk(), false, "item with changed value must be valid" );
+
     bool ret = true;
 
     wxDataViewModelNotifiers::iterator iter;
@@ -1109,6 +1119,35 @@ wxDataViewCustomRendererBase::RenderText(const wxString& text,
         GetEllipsizeMode());
 }
 
+#if wxUSE_DATAVIEW_A11Y
+wxString wxDataViewCustomRendererBase::GetAccessibleDescription() const
+{
+    wxVariant value;
+    GetValue(value);
+
+    if ( value.IsType(wxS("bool")) )
+    {
+        /* TRANSLATORS: Name of Boolean true value */
+        return value.GetBool() ? _("true")
+        /* TRANSLATORS: Name of Boolean false value */
+                               : _("false");
+    }
+
+    // wxVariant::MakeString() doesn't know how to stringify this one either,
+    // and it's an extremely common choice of variant type for a custom
+    // renderer that draws an icon next to some text (it's the same type
+    // wxDataViewIconTextRenderer itself uses).
+    if ( value.IsType(wxS("wxDataViewIconText")) )
+    {
+        wxDataViewIconText iconText;
+        iconText << value;
+        return iconText.GetText();
+    }
+
+    return value.MakeString();
+}
+#endif // wxUSE_DATAVIEW_A11Y
+
 void wxDataViewCustomRendererBase::SetEnabled(bool enabled)
 {
     // The native base renderer needs to know about the enabled state as well
@@ -1443,6 +1482,13 @@ PrependColumnWithRenderer(wxDataViewCtrlBase* dvc,
     return col;
 }
 
+// Return the width to use for the toggle columns, which are narrower than the
+// other ones by default.
+int GetToggleColumnWidth(const wxDataViewCtrlBase* dvc, int width)
+{
+    return width == wxCOL_WIDTH_DEFAULT ? dvc->FromDIP(30) : width;
+}
+
 } // anonymous namespace
 
 wxDataViewColumn *
@@ -1468,7 +1514,8 @@ wxDataViewCtrlBase::AppendToggleColumn( const wxString &label, unsigned int mode
                             wxDataViewCellMode mode, int width, wxAlignment align, int flags )
 {
     return AppendColumnWithRenderer<wxDataViewToggleRenderer>(
-                this, label, model_column, mode, width, align, flags
+                this, label, model_column, mode,
+                GetToggleColumnWidth(this, width), align, flags
             );
 }
 
@@ -1522,7 +1569,8 @@ wxDataViewCtrlBase::AppendToggleColumn( const wxBitmap &label, unsigned int mode
                             wxDataViewCellMode mode, int width, wxAlignment align, int flags )
 {
     return AppendColumnWithRenderer<wxDataViewToggleRenderer>(
-                this, label, model_column, mode, width, align, flags
+                this, label, model_column, mode,
+                GetToggleColumnWidth(this, width), align, flags
             );
 }
 
@@ -1576,7 +1624,8 @@ wxDataViewCtrlBase::PrependToggleColumn( const wxString &label, unsigned int mod
                             wxDataViewCellMode mode, int width, wxAlignment align, int flags )
 {
     return PrependColumnWithRenderer<wxDataViewToggleRenderer>(
-                this, label, model_column, mode, width, align, flags
+                this, label, model_column, mode,
+                GetToggleColumnWidth(this, width), align, flags
             );
 }
 
@@ -1630,7 +1679,8 @@ wxDataViewCtrlBase::PrependToggleColumn( const wxBitmap &label, unsigned int mod
                             wxDataViewCellMode mode, int width, wxAlignment align, int flags )
 {
     return PrependColumnWithRenderer<wxDataViewToggleRenderer>(
-                this, label, model_column, mode, width, align, flags
+                this, label, model_column, mode,
+                GetToggleColumnWidth(this, width), align, flags
             );
 }
 
@@ -1699,9 +1749,9 @@ wxDataViewCtrlBase::CreateDataObject(const wxVector<wxDataFormat>& formats)
     }
 
     wxDataObjectComposite *dataObject(new wxDataObjectComposite);
-    for (size_t i = 0; i < formats.size(); ++i)
+    for ( const auto& fmt : formats )
     {
-        switch (formats[i].GetType())
+        switch ( fmt.GetType() )
         {
             case wxDF_TEXT:
             case wxDF_OEMTEXT:
@@ -1735,7 +1785,7 @@ wxDataViewCtrlBase::CreateDataObject(const wxVector<wxDataFormat>& formats)
             case wxDF_LOCALE:
             case wxDF_PRIVATE:
             default: // any other custom format
-                dataObject->Add(new wxCustomDataObject(formats[i]));
+                dataObject->Add(new wxCustomDataObject(fmt));
                 break;
 
             case wxDF_INVALID:
@@ -1833,6 +1883,8 @@ void wxDataViewEvent::InitData(wxDataObjectComposite* obj, wxDataFormat format)
 // wxDataViewSpinRenderer
 // -------------------------------------
 
+wxIMPLEMENT_CLASS(wxDataViewSpinRenderer, wxDataViewCustomRenderer);
+
 wxDataViewSpinRenderer::wxDataViewSpinRenderer( int min, int max, wxDataViewCellMode mode, int alignment ) :
    wxDataViewCustomRenderer(wxT("long"), mode, alignment )
 {
@@ -1912,6 +1964,8 @@ wxString wxDataViewSpinRenderer::GetAccessibleDescription() const
 
 #if defined(wxHAS_GENERIC_DATAVIEWCTRL)
 
+wxIMPLEMENT_CLASS(wxDataViewChoiceRenderer, wxDataViewCustomRenderer);
+
 wxDataViewChoiceRenderer::wxDataViewChoiceRenderer( const wxArrayString& choices, wxDataViewCellMode mode, int alignment ) :
    wxDataViewCustomRenderer(wxT("string"), mode, alignment )
 {
@@ -1986,6 +2040,8 @@ wxString wxDataViewChoiceRenderer::GetAccessibleDescription() const
 // wxDataViewChoiceByIndexRenderer
 // ----------------------------------------------------------------------------
 
+wxIMPLEMENT_CLASS(wxDataViewChoiceByIndexRenderer, wxDataViewChoiceRenderer);
+
 wxDataViewChoiceByIndexRenderer::wxDataViewChoiceByIndexRenderer( const wxArrayString &choices,
                                   wxDataViewCellMode mode, int alignment ) :
       wxDataViewChoiceRenderer( choices, mode, alignment )
@@ -2046,6 +2102,8 @@ wxString wxDataViewChoiceByIndexRenderer::GetAccessibleDescription() const
 // ---------------------------------------------------------
 
 #if (defined(wxHAS_GENERIC_DATAVIEWCTRL) || defined(__WXGTK__)) && wxUSE_DATEPICKCTRL
+
+wxIMPLEMENT_CLASS(wxDataViewDateRenderer, wxDataViewCustomRenderer);
 
 wxDataViewDateRenderer::wxDataViewDateRenderer(const wxString& varianttype,
                                               wxDataViewCellMode mode, int align)
@@ -3035,7 +3093,14 @@ bool wxDataViewTreeCtrl::Create( wxWindow *parent, wxWindowID id,
         wxString(),                 // no label (header is not shown anyhow)
         0,                          // the only model column
         wxDATAVIEW_CELL_EDITABLE,
-        -1,                         // default width
+#if defined(__WXGTK__) && !defined(wxHAS_GENERIC_DATAVIEWCTRL)
+        // Make the column as wide as its longest item, even if it's wider than
+        // the control itself: this makes the control horizontally scrollable,
+        // while long items would be just truncated with a fixed width column.
+        wxCOL_WIDTH_AUTOSIZE,
+#else
+        wxCOL_WIDTH_DEFAULT,
+#endif
         wxALIGN_NOT,                //  and alignment
         0                           // not resizable
     );

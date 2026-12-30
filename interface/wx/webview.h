@@ -93,17 +93,17 @@ enum wxWebViewFindFlags
 };
 
 /**
-    Navigation action types.
+    Indicates whether the backend classified a navigation as user-initiated.
 
     @since 3.1.2
 */
 enum wxWebViewNavigationActionFlags
 {
-    /** No navigation action */
+    /** No navigation action, or classification is unknown */
     wxWEBVIEW_NAV_ACTION_NONE,
     /** The navigation was started by the user */
     wxWEBVIEW_NAV_ACTION_USER,
-    /**The navigation was started but not by the user*/
+    /** The navigation was not user-initiated */
     wxWEBVIEW_NAV_ACTION_OTHER
 };
 
@@ -410,6 +410,27 @@ public:
         @since 3.3.0
      */
     bool EnablePersistentStorage(bool enable);
+
+    /**
+        Disables GPU hardware acceleration for all subsequently created web
+        views.
+
+        This can be useful when diagnosing rendering issues or when targeting
+        machines with older or unsupported video cards.
+
+        This must be called @b before creating any wxWebView instance. Once
+        called, GPU acceleration will remain disabled for the lifetime of the
+        application.
+
+        @return @true if the setting was applied successfully, @false if it is
+            not supported by the currently used backend.
+
+        @note This is currently only implemented for the Edge (MSW) and
+            WebKit2GTK (GTK) backends.
+
+        @since 3.3.3
+    */
+    static bool DisableGPUAcceleration();
 };
 
 
@@ -710,7 +731,9 @@ public:
     wxWebViewHandler(const wxString& scheme);
 
     /**
-        @return A pointer to the file represented by @c uri.
+        @return A pointer to the file represented by @c uri, or @NULL. The
+        caller takes ownership of the returned pointer and is responsible for
+        deleting it.
     */
     virtual wxFSFile* GetFile(const wxString &uri);
 
@@ -821,7 +844,7 @@ public:
     @section backend_descriptions Backend Descriptions
 
     This class supports using multiple backends, corresponding to different
-    implementations of the same functionality. wxWebViewChrome is available
+    implementations of the same functionality. wxWebViewChromium is available
     on all three major platforms and each platform also has its own default
     native backend. Backends are identified by their names, documented in
     the backend descriptions below.
@@ -850,6 +873,9 @@ public:
     <a href="https://docs.microsoft.com/en-us/microsoft-edge/hosting/webview2">Edge WebView2</a>.
     It is available for Windows 7 (newer versions require Windows 10+) and newer.
 
+    The @c wxEVT_WEBVIEW_DOWNLOAD_REQUESTED event requires WebView2 Runtime
+    92.0.902.49 (from 2021) or later. Older runtimes handle downloads on their own.
+
     This backend does not support custom schemes. When using handlers, see
     wxWebViewHandler::SetVirtualHost() for more details on how to access
     handler provided URLs.
@@ -857,7 +883,7 @@ public:
     This backend is enabled by default only when using CMake. To build it follow these steps:
     - When not using CMake:
         - Download the <a href="https://aka.ms/webviewnuget">WebView2 SDK</a>
-        NuGet package (Version 1.0.864.35 or newer)
+        NuGet package (Version 1.0.3485.44 or newer)
         - Extract the package (it's a zip archive) to @c WX_SRCDIR/3rdparty/webview2
         (you should have @c 3rdparty/webview2/build/native/include/WebView2.h
         file after unpacking it)
@@ -918,6 +944,11 @@ public:
     The predefined @c wxWebViewBackendWebKit constant contains the name of this
     backend.
 
+    @note WebKitGTK 2.42+ may fail to render content due to DMA-BUF hardware
+    acceleration issues. This can be resolved by calling
+    wxWebViewConfiguration::DisableGPUAcceleration() before creating a
+    @c wxWebView instance.
+
     @subsection wxWEBVIEW_WEBKIT_MACOS wxWEBVIEW_WEBKIT (macOS)
 
     The macOS WebKit backend uses Apple's
@@ -932,7 +963,7 @@ public:
     connections (this includes HTTP and unverified HTTPS). You have to include
     additional fields in your Info.plist to enable such connections.
     For further details see the documentation on NSAppTransportSecurity
-    <a target=_new href="https://developer.apple.com/documentation/bundleresources/information_property_list/nsapptransportsecurity">here</a>
+    <a target="_blank" href="https://developer.apple.com/documentation/bundleresources/information_property_list/nsapptransportsecurity">here</a>
 
     The predefined @c wxWebViewBackendWebKit constant contains the name of this
     backend.
@@ -999,6 +1030,13 @@ public:
        The integer associated with this event will be a wxWebNavigationError item.
        The string associated with this event may contain a backend-specific more
        precise error message/code.
+    @event{EVT_WEBVIEW_DOWNLOAD_REQUESTED(id, func)}
+       Process a @c wxEVT_WEBVIEW_DOWNLOAD_REQUESTED event when a file download
+       is requested. Use wxWebViewEvent::GetURL() to get the download URL.
+       Downloads are vetoed by default. Call wxNotifyEvent::Allow() to let
+       the backend handle the download.
+       Only implemented in the Edge, IE and WebKit2GTK backends.
+       Available only in wxWidgets 3.4.0 or later.
     @event{EVT_WEBVIEW_NEWWINDOW(id, func)}
        Process a @c wxEVT_WEBVIEW_NEWWINDOW event, generated when a new
        window is created. You must handle this event if you want anything to
@@ -1033,6 +1071,28 @@ public:
         Process a @c wxEVT_WEBVIEW_BROWSING_DATA_CLEARED event
         only available in wxWidgets 3.3.0 or later. For usage details see
         ClearBrowsingData().
+    @event{EVT_WEBVIEW_PDF_SAVED(id, func)}
+        Process a @c wxEVT_WEBVIEW_PDF_SAVED event, generated when a
+        PrintToPDF() operation completes. Use wxWebViewEvent::GetURL() to
+        retrieve the output file path and wxWebViewEvent::IsError() to check
+        whether the save succeeded.
+        Only available in wxWidgets 3.3.3 or later.
+    @event{EVT_WEBVIEW_FAILED(id, func)}
+        Process a @c wxEVT_WEBVIEW_FAILED event, generated when the web engine
+        process responsible for showing the contents of the control terminates
+        unexpectedly, e.g. because it crashed or used too much memory. When
+        this happens, the control doesn't show anything any more and the
+        application may want to inform the user about it, using the
+        user-readable explanation of the problem returned by
+        wxWebViewEvent::GetString(), and/or try to show the contents again by
+        calling LoadURL() or SetPage(), which restarts the process.
+        Note that with the Edge backend this event is also generated if the
+        browser process itself exits, in which case the control can't be used
+        any longer and must be recreated.
+        This event is always sent asynchronously, so it is safe to destroy the
+        control from its handler.
+        Not implemented for the IE and Chromium backends.
+        Only available in wxWidgets 3.9.0 or later.
     @endEventTable
 
     @since 2.9.3
@@ -1302,6 +1362,54 @@ public:
                        int flags = wxWEBVIEW_PRINT_HIDE_HEADER_FOOTER);
 
     /**
+        Saves the currently displayed page as a PDF file to @a filePath.
+
+        This operation is asynchronous. When it completes, a
+        @c wxEVT_WEBVIEW_PDF_SAVED event is generated. Use
+        wxWebViewEvent::GetURL() to retrieve the output file path and
+        wxWebViewEvent::IsError() to check whether the operation succeeded.
+
+        @return @true if the export was started successfully, @false if the
+            backend does not support PDF export or if an error prevented the
+            operation from starting.
+
+        @note Currently implemented on the Edge (MSW), WebKit (macOS 11.0+),
+            and WebKit2GTK (GTK) backends. Returns @false on all other
+            backends.
+
+        @see PrintToPDF(const wxString&, const wxPrintData&)
+
+        @since 3.3.3
+    */
+    virtual bool PrintToPDF(const wxString& filePath);
+
+    /**
+        Saves the currently displayed page as a PDF file using the given print
+        settings.
+
+        This overload allows specifying paper size and orientation via
+        @a printData. Backend support for these settings varies:
+
+        - Edge (MSW): paper size (derived from the wxPrintData paper ID) and
+          orientation are both applied to the output PDF.
+        - macOS: @a printData is not used; this behaves identically to
+          PrintToPDF(const wxString&).
+        - GTK (WebKit2GTK): paper size, orientation, copies, and collation
+          are all applied to the output PDF.
+
+        This overload is only available when @c wxUSE_PRINTING_ARCHITECTURE is
+        set to 1.
+
+        @return @true if the export was started successfully, @false if the
+            backend does not support PDF export.
+
+        @see PrintToPDF(const wxString&)
+
+        @since 3.3.3
+    */
+    virtual bool PrintToPDF(const wxString& filePath, const wxPrintData& printData);
+
+    /**
         Registers a custom scheme handler.
         @param handler A shared pointer to a wxWebHandler.
         @note On macOS in order to use handlers two-step creation has to be
@@ -1424,6 +1532,8 @@ public:
         @since 3.3.0
 
         @note This is only implemented in the Edge, WebKit2GTK+ and macOS backends.
+
+        This function is only available when @c wxUSE_DATETIME is enabled.
 
         @see wxWebViewBrowsingDataTypes
      */
@@ -2053,6 +2163,10 @@ public:
        The integer associated with this event will be a #wxWebViewNavigationError item.
        The string associated with this event may contain a backend-specific more
        precise error message/code.
+    @event{EVT_WEBVIEW_DOWNLOAD_REQUESTED(id, func)}
+       Process a @c wxEVT_WEBVIEW_DOWNLOAD_REQUESTED event, see wxWebView for its
+       description.
+       Only available in wxWidgets 3.4.0 or later.
     @event{EVT_WEBVIEW_NEWWINDOW(id, func)}
        Process a @c wxEVT_WEBVIEW_NEWWINDOW event, generated when a new
        window is created. You must handle this event if you want anything to
@@ -2087,6 +2201,9 @@ public:
         Process a @c wxEVT_WEBVIEW_BROWSING_DATA_CLEARED event
         only available in wxWidgets 3.3.0 or later. For usage details see
         wxWebView::ClearBrowsingData().
+    @event{EVT_WEBVIEW_FAILED(id, func)}
+        Process a @c wxEVT_WEBVIEW_FAILED event, see wxWebView for its
+        description. Only available in wxWidgets 3.9.0 or later.
     @endEventTable
 
     @since 2.9.3
@@ -2112,13 +2229,16 @@ public:
     const wxString& GetTarget() const;
 
     /**
-        Get the URL being visited
+        Get the URL being visited or downloaded.
     */
     const wxString& GetURL() const;
 
     /**
-        Get the type of navigation action. Only valid for events of type
-        @c wxEVT_WEBVIEW_NEWWINDOW
+        Returns the navigation action for @c wxEVT_WEBVIEW_NAVIGATING and
+        @c wxEVT_WEBVIEW_NEWWINDOW events.
+
+        Returns @c wxWEBVIEW_NAV_ACTION_NONE if the classification is unknown
+        or unsupported by the backend.
 
         @since 3.1.2
     */
@@ -2146,7 +2266,8 @@ public:
     /**
         Returns @true if the operation failed.
         Only valid for events of type
-        @c wxEVT_WEBVIEW_SCRIPT_RESULT and @c wxEVT_WEBVIEW_BROWSING_DATA_CLEARED
+        @c wxEVT_WEBVIEW_SCRIPT_RESULT, @c wxEVT_WEBVIEW_BROWSING_DATA_CLEARED
+        and @c wxEVT_WEBVIEW_PDF_SAVED
 
         @since 3.1.6
     */
@@ -2169,6 +2290,7 @@ wxEventType wxEVT_WEBVIEW_NAVIGATING;
 wxEventType wxEVT_WEBVIEW_NAVIGATED;
 wxEventType wxEVT_WEBVIEW_LOADED;
 wxEventType wxEVT_WEBVIEW_ERROR;
+wxEventType wxEVT_WEBVIEW_DOWNLOAD_REQUESTED;
 wxEventType wxEVT_WEBVIEW_NEWWINDOW;
 wxEventType wxEVT_WEBVIEW_NEWWINDOW_FEATURES;
 wxEventType wxEVT_WEBVIEW_TITLE_CHANGED;
@@ -2176,3 +2298,6 @@ wxEventType wxEVT_WEBVIEW_FULLSCREEN_CHANGED;
 wxEventType wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED;
 wxEventType wxEVT_WEBVIEW_SCRIPT_RESULT;
 wxEventType wxEVT_WEBVIEW_WINDOW_CLOSE_REQUESTED;
+wxEventType wxEVT_WEBVIEW_BROWSING_DATA_CLEARED;
+wxEventType wxEVT_WEBVIEW_PDF_SAVED;
+wxEventType wxEVT_WEBVIEW_FAILED;

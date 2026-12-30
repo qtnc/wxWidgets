@@ -440,7 +440,9 @@ WXDLLIMPEXP_BASE bool wxRemoveFile(const wxString& file);
     #define wxHAS_MOVE_TO_TRASH
 #endif
 
-WXDLLIMPEXP_BASE bool wxMoveToTrash(const wxString& path);
+#ifdef wxHAS_MOVE_TO_TRASH
+    WXDLLIMPEXP_CORE bool wxMoveToTrash(const wxString& path);
+#endif // wxHAS_MOVE_TO_TRASH
 
 // Rename file
 WXDLLIMPEXP_BASE bool wxRenameFile(const wxString& oldpath, const wxString& newpath, bool overwrite = true);
@@ -456,6 +458,9 @@ WXDLLIMPEXP_BASE bool wxMkdir(const wxString& dir, int perm = wxS_DIR_DEFAULT);
 
 // Remove directory. Flags reserved for future use.
 WXDLLIMPEXP_BASE bool wxRmdir(const wxString& dir, int flags = 0);
+
+// Return file descriptor of an open file, -1 if not available.
+WXDLLIMPEXP_BASE int wxGetFileDescriptor(FILE *fp);
 
 // Return the type of an open file
 WXDLLIMPEXP_BASE wxFileKind wxGetFileKind(int fd);

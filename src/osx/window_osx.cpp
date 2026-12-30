@@ -20,7 +20,6 @@
     #include "wx/frame.h"
     #include "wx/dc.h"
     #include "wx/dcclient.h"
-    #include "wx/button.h"
     #include "wx/menu.h"
     #include "wx/dialog.h"
     #include "wx/settings.h"
@@ -65,6 +64,7 @@
 #include "wx/graphics.h"
 
 #include "wx/osx/private.h"
+#include "wx/osx/private/available.h"
 
 #define MAC_SCROLLBAR_SIZE 15
 #define MAC_SMALL_SCROLLBAR_SIZE 11
@@ -253,7 +253,7 @@ wxWindowMac::~wxWindowMac()
     wxTopLevelWindow *tlw = wxDynamicCast(wxGetTopLevelParent((wxWindow*)this), wxTopLevelWindow);
     if ( tlw )
     {
-        if ( tlw->GetDefaultItem() == (wxButton*) this)
+        if ( tlw->GetDefaultItem() == this )
             tlw->SetDefaultItem(nullptr);
     }
 
@@ -271,6 +271,13 @@ void wxWindowMac::MacClipsToBounds( bool clip )
         m_peer->ClipsToBounds(clip);
 }
 
+bool wxWindowMac::MacDoesClipToBounds() const
+{
+    if ( m_peer )
+        return m_peer->DoesClipToBounds();
+
+    return true;
+}
 
 void wxWindowMac::MacSetClipChildren()
 {
@@ -446,6 +453,25 @@ void wxWindowMac::MacPostControlCreate(const wxPoint& pos,
         MacCreateScrollBars( ) ;
     }
 #endif
+
+    // Controls without their own label are typically preceded by a label
+    // describing them, which screen readers use as their name under MSW, so
+    // do the same here.
+    //
+    // We do it for the native controls only as generic windows are not
+    // accessible anyhow.
+    //
+    // Also note that this function is called from Create() and the window is
+    // not fully initialized yet, and wxStaticText doesn't have its own label
+    // set yet, so we need to explicitly check for GetLabelPeer() to exclude it.
+    wxOSXWidgetImpl* const peer = GetPeer();
+    if ( !peer->IsUserPane() && !GetLabelPeer() )
+    {
+        const wxWindow* const prev = GetPrevSibling();
+        wxOSXWidgetImpl* const labelPeer = prev ? prev->GetLabelPeer() : nullptr;
+        if ( labelPeer && !peer->HasAccessibilityTitle() )
+            peer->SetAccessibilityTitleElement(labelPeer);
+    }
 
 }
 
@@ -639,10 +665,11 @@ bool wxWindowMac::MacGetBoundsForControl(
     w = WidthDefault( size.x );
     h = HeightDefault( size.y );
 
-    x += MacGetLeftBorderSize() ;
-    y += MacGetTopBorderSize() ;
-    w -= MacGetLeftBorderSize() + MacGetRightBorderSize() ;
-    h -= MacGetTopBorderSize() + MacGetBottomBorderSize() ;
+    auto macBorder{MacGetBorderSize()};
+    x += macBorder.left;
+    y += macBorder.top;
+    w -= macBorder.left + macBorder.right;
+    h -= macBorder.top + macBorder.bottom;
 
     if ( adjustOrigin )
         AdjustForParentClientOrigin( x , y ) ;
@@ -650,8 +677,9 @@ bool wxWindowMac::MacGetBoundsForControl(
     // this is in window relative coordinate, as this parent may have a border, its physical position is offset by this border
     if ( GetParent() && !GetParent()->IsTopLevel() )
     {
-        x -= GetParent()->MacGetLeftBorderSize() ;
-        y -= GetParent()->MacGetTopBorderSize() ;
+        auto parentMacBorder{GetParent()->MacGetBorderSize()};
+        x -= parentMacBorder.left;
+        y -= parentMacBorder.top;
     }
 
     return true ;
@@ -663,10 +691,12 @@ void wxWindowMac::DoGetSize(int *x, int *y) const
     int width, height;
     GetPeer()->GetSize( width, height );
 
+    auto macBorder{MacGetBorderSize()};
+
     if (x)
-       *x = width + MacGetLeftBorderSize() + MacGetRightBorderSize() ;
+       *x = width + macBorder.left + macBorder.right;
     if (y)
-       *y = height + MacGetTopBorderSize() + MacGetBottomBorderSize() ;
+       *y = height + macBorder.top + macBorder.bottom;
 }
 
 // get the position of the bounds of this window in client coordinates of its parent
@@ -677,8 +707,9 @@ void wxWindowMac::DoGetPosition(int *x, int *y) const
     GetPeer()->GetPosition( x1, y1 ) ;
 
     // get the wx window position from the native one
-    x1 -= MacGetLeftBorderSize() ;
-    y1 -= MacGetTopBorderSize() ;
+    auto macBorder{MacGetBorderSize()};
+    x1 -= macBorder.left;
+    y1 -= macBorder.top;
 
     if ( !IsTopLevel() )
     {
@@ -687,8 +718,9 @@ void wxWindowMac::DoGetPosition(int *x, int *y) const
         {
             // we must first adjust it to be in window coordinates of the parent,
             // as otherwise it gets lost by the ClientAreaOrigin fix
-            x1 += parent->MacGetLeftBorderSize() ;
-            y1 += parent->MacGetTopBorderSize() ;
+            auto parentMacBorder{parent->MacGetBorderSize()};
+            x1 += parentMacBorder.left;
+            y1 += parentMacBorder.top;
 
             // and now to client coordinates
             wxPoint pt(parent->GetClientAreaOrigin());
@@ -757,8 +789,9 @@ void wxWindowMac::MacWindowToRootWindow( int *x , int *y ) const
         wxNonOwnedWindow* top = MacGetTopLevelWindow();
         if (top)
         {
-            pt.x -= MacGetLeftBorderSize() ;
-            pt.y -= MacGetTopBorderSize() ;
+            auto macBorder{MacGetBorderSize()};
+            pt.x -= macBorder.left;
+            pt.y -= macBorder.top;
             wxWidgetImpl::Convert( &pt , GetPeer() , top->GetPeer() ) ;
         }
     }
@@ -784,8 +817,10 @@ void wxWindowMac::MacRootWindowToWindow( int *x , int *y ) const
         if (top)
         {
             wxWidgetImpl::Convert( &pt , top->GetPeer() , GetPeer() ) ;
-            pt.x += MacGetLeftBorderSize() ;
-            pt.y += MacGetTopBorderSize() ;
+
+            auto macBorder{MacGetBorderSize()};
+            pt.x += macBorder.left;
+            pt.y += macBorder.top;
         }
     }
 
@@ -809,8 +844,9 @@ wxSize wxWindowMac::DoGetSizeFromClientSize( const wxSize & size )  const
     sizeTotal.x += outerwidth-innerwidth;
     sizeTotal.y += outerheight-innerheight;
 
-    sizeTotal.x += MacGetLeftBorderSize() + MacGetRightBorderSize() ;
-    sizeTotal.y += MacGetTopBorderSize() + MacGetBottomBorderSize() ;
+    auto macBorder{MacGetBorderSize()};
+    sizeTotal.x += macBorder.left + macBorder.right;
+    sizeTotal.y += macBorder.top + macBorder.bottom;
 
     return sizeTotal;
 }
@@ -911,6 +947,12 @@ void wxWindowMac::DoSetToolTip(wxToolTip *tooltip)
 
 #endif
 
+void wxWindowMac::SetAccessibleName(const wxString& name)
+{
+    if (GetPeer())
+        GetPeer()->SetAccessibilityLabel(name);
+}
+
 void wxWindowMac::MacInvalidateBorders()
 {
     if ( GetPeer() == nullptr )
@@ -937,7 +979,8 @@ void wxWindowMac::MacInvalidateBorders()
     wxRect topupdate( tx-outerBorder, ty-outerBorder, tw + 2 * outerBorder, outerBorder );
     wxRect bottomupdate( tx-outerBorder, ty + th, tw + 2 * outerBorder, outerBorder );
 
-    if (GetParent()) {
+    if (GetParent())
+    {
         GetParent()->GetPeer()->SetNeedsDisplay(&leftupdate);
         GetParent()->GetPeer()->SetNeedsDisplay(&rightupdate);
         GetParent()->GetPeer()->SetNeedsDisplay(&topupdate);
@@ -991,13 +1034,23 @@ void wxWindowMac::DoMoveWindow(int x, int y, int width, int height)
     {
         // as the borders are drawn outside the native control, we adjust now
 
-        wxRect bounds( wxPoint( actualX + MacGetLeftBorderSize() ,actualY + MacGetTopBorderSize() ),
-            wxSize( actualWidth - (MacGetLeftBorderSize() + MacGetRightBorderSize()) ,
-                actualHeight - (MacGetTopBorderSize() + MacGetBottomBorderSize()) ) ) ;
+        auto macBorder{MacGetBorderSize()};
+
+        wxRect bounds(
+            wxPoint(
+                actualX + macBorder.left,
+                actualY + macBorder.top
+            ),
+            wxSize(
+                actualWidth - (macBorder.left + macBorder.right),
+                actualHeight - (macBorder.top + macBorder.bottom)
+            )
+        );
 
         if ( parent && !parent->IsTopLevel() )
         {
-            bounds.Offset( -parent->MacGetLeftBorderSize(), -parent->MacGetTopBorderSize() );
+            auto parentMacBorder{parent->MacGetBorderSize()};
+            bounds.Offset( -parentMacBorder.left, -parentMacBorder.top );
         }
 
         MacInvalidateBorders() ;
@@ -1058,10 +1111,11 @@ wxSize wxWindowMac::DoGetBestSize() const
             }
         }
 
-        int bestWidth = r.width + MacGetLeftBorderSize() +
-                    MacGetRightBorderSize();
-        int bestHeight = r.height + MacGetTopBorderSize() +
-                     MacGetBottomBorderSize();
+        auto macBorder{MacGetBorderSize()};
+
+        int bestWidth = r.width + macBorder.left + macBorder.right;
+        int bestHeight = r.height + macBorder.top + macBorder.bottom;
+
         if ( bestHeight < 10 )
             bestHeight = 13 ;
 
@@ -1156,7 +1210,10 @@ wxPoint wxWindowMac::GetClientAreaOrigin() const
 {
     int left,top,width,height;
     GetPeer()->GetContentArea( left , top , width , height);
-    return wxPoint( left + MacGetLeftBorderSize() , top + MacGetTopBorderSize() );
+
+    auto macBorder{MacGetBorderSize()};
+
+    return wxPoint( left + macBorder.left , top + macBorder.top );
 }
 
 void wxWindowMac::DoSetClientSize(int clientwidth, int clientheight)
@@ -1395,6 +1452,9 @@ void wxWindowMac::WarpPointer(int x_pos, int y_pos)
     event.SetId(GetId());
     event.SetEventObject(this);
     GetEventHandler()->ProcessEvent(event);
+#else
+    wxUnusedVar(x_pos);
+    wxUnusedVar(y_pos);
 #endif
 }
 
@@ -1452,6 +1512,8 @@ int wxWindowMac::GetScrollRange(int orient) const
        if ( m_vScrollBar )
            return m_vScrollBar->GetRange() ;
     }
+#else
+    wxUnusedVar(orient);
 #endif
     return 0;
 }
@@ -1469,6 +1531,8 @@ int wxWindowMac::GetScrollThumb(int orient) const
        if ( m_vScrollBar )
            return m_vScrollBar->GetThumbSize() ;
     }
+#else
+    wxUnusedVar(orient);
 #endif
     return 0;
 }
@@ -1512,6 +1576,17 @@ wxWindowMac::AlwaysShowScrollbars(bool hflag, bool vflag)
 
     if ( needVisibilityUpdate )
         DoUpdateScrollbarVisibility();
+}
+
+/* static */ wxVisualAttributes
+wxWindowMac::GetClassDefaultAttributes(wxWindowVariant variant)
+{
+    // it is important to return valid values for all attributes from here,
+    // GetXXX() below rely on this
+    wxVisualAttributes attrs = wxWindowBase::GetClassDefaultAttributes(variant);
+    attrs.colBg = wxTransparentColour;
+
+    return attrs;
 }
 
 //
@@ -1567,6 +1642,22 @@ void  wxWindowMac::MacPaintGrowBox()
 #endif
 }
 
+#if wxOSX_USE_COCOA_OR_CARBON
+// The width of the border drawn since 10.14, as AppKit draws its own: one
+// point for wxBORDER_SIMPLE and two, for the groove, for the other border
+// styles.
+static int wxOSXGetBorderLineWidth(const wxWindowMac* win)
+{
+    if ( win->HasFlag(wxBORDER_RAISED | wxBORDER_SUNKEN | wxBORDER_DOUBLE) )
+        return 2;
+
+    if ( win->HasFlag(wxBORDER_SIMPLE) )
+        return 1;
+
+    return 0;
+}
+#endif // wxOSX_USE_COCOA_OR_CARBON
+
 void wxWindowMac::MacPaintBorders( int WXUNUSED(leftOrigin) , int WXUNUSED(rightOrigin) )
 {
     if ( IsTopLevel() )
@@ -1580,30 +1671,69 @@ void wxWindowMac::MacPaintBorders( int WXUNUSED(leftOrigin) , int WXUNUSED(right
 
 #if wxOSX_USE_COCOA_OR_CARBON
     {
-        CGRect cgrect = CGRectMake( tx-1 , ty-1 , tw+2 ,
-            th+2 ) ;
-
         CGContextRef cgContext = (CGContextRef) GetParent()->MacGetCGContextRef() ;
         wxASSERT( cgContext ) ;
 
         if ( GetPeer()->NeedsFrame() )
         {
-            HIThemeFrameDrawInfo info ;
-            memset( &info, 0 , sizeof(info) ) ;
-
-            info.version = 0 ;
-            info.kind = 0 ;
-            info.state = IsEnabled() ? kThemeStateActive : kThemeStateInactive ;
-
-            if ( HasFlag(wxRAISED_BORDER) || HasFlag(wxSUNKEN_BORDER) || HasFlag(wxDOUBLE_BORDER) )
+            if ( WX_IS_MACOS_AVAILABLE(10, 14) )
             {
-                info.kind = kHIThemeFrameTextFieldSquare ;
-                HIThemeDrawFrame( &cgrect , &info , cgContext , kHIThemeOrientationNormal ) ;
+                // Draw the borders AppKit draws itself, in colours that follow
+                // the appearance: a line in the separator colour, as around a
+                // scroll view with NSBezelBorder, or a groove, as
+                // NSGrooveBorder: a shadow with a highlight inside it at the
+                // top and left and outside it at the bottom and right (the
+                // context is flipped).
+                //
+                // HIThemeDrawFrame() doesn't support dark mode and draws a
+                // white frame in it.
+                const int lineWidth = wxOSXGetBorderLineWidth(this) ;
+                const CGRect frame = CGRectInset( CGRectMake( tx , ty , tw , th ) ,
+                    -lineWidth , -lineWidth ) ;
+
+                CGContextSaveGState( cgContext ) ;
+                if ( lineWidth == 1 )
+                {
+                    CGContextSetStrokeColorWithColor( cgContext ,
+                        wxOSXGetSeparatorColour().GetCGColor() ) ;
+                    CGContextStrokeRectWithWidth( cgContext ,
+                        CGRectInset( frame , 0.5 , 0.5 ) , 1.0 ) ;
+                }
+                else if ( lineWidth == 2 )
+                {
+                    CGContextSetStrokeColorWithColor( cgContext ,
+                        wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW).GetCGColor() ) ;
+                    CGContextStrokeRectWithWidth( cgContext ,
+                        CGRectInset( frame , 1.0 , 1.0 ) , 2.0 ) ;
+                    CGContextSetStrokeColorWithColor( cgContext ,
+                        wxSystemSettings::GetColour(wxSYS_COLOUR_BTNHIGHLIGHT).GetCGColor() ) ;
+                    CGContextStrokeRectWithWidth( cgContext ,
+                        CGRectOffset( CGRectInset( frame , 1.0 , 1.0 ) , 0.5 , 0.5 ) , 1.0 ) ;
+                }
+                CGContextRestoreGState( cgContext ) ;
             }
-            else if ( HasFlag(wxSIMPLE_BORDER) )
+            else
             {
-                info.kind = kHIThemeFrameListBox ;
-                HIThemeDrawFrame( &cgrect , &info , cgContext , kHIThemeOrientationNormal ) ;
+                CGRect cgrect = CGRectMake( tx-1 , ty-1 , tw+2 ,
+                    th+2 ) ;
+
+                HIThemeFrameDrawInfo info ;
+                memset( &info, 0 , sizeof(info) ) ;
+
+                info.version = 0 ;
+                info.kind = 0 ;
+                info.state = IsEnabled() ? kThemeStateActive : kThemeStateInactive ;
+
+                if ( HasFlag(wxRAISED_BORDER) || HasFlag(wxSUNKEN_BORDER) || HasFlag(wxDOUBLE_BORDER) )
+                {
+                    info.kind = kHIThemeFrameTextFieldSquare ;
+                    HIThemeDrawFrame( &cgrect , &info , cgContext , kHIThemeOrientationNormal ) ;
+                }
+                else if ( HasFlag(wxSIMPLE_BORDER) )
+                {
+                    info.kind = kHIThemeFrameListBox ;
+                    HIThemeDrawFrame( &cgrect , &info , cgContext , kHIThemeOrientationNormal ) ;
+                }
             }
         }
     }
@@ -1706,11 +1836,18 @@ void wxWindowMac::ScrollWindow(int dx, int dy, const wxRect *rect)
     GetClientSize( &width , &height ) ;
 
     {
-        wxRect scrollrect( MacGetLeftBorderSize() , MacGetTopBorderSize() , width , height ) ;
+        auto macBorder{MacGetBorderSize()};
+
+        wxRect scrollrect(
+            macBorder.left, macBorder.top, width, height
+        );
+
         if ( rect )
-            scrollrect.Intersect( *rect ) ;
-        // as the native control might be not a 0/0 wx window coordinates, we have to offset
-        scrollrect.Offset( -MacGetLeftBorderSize() , -MacGetTopBorderSize() ) ;
+            scrollrect.Intersect( *rect );
+
+        // as the native control might be not a 0/0 wx window coordinates, we
+        // have to offset
+        scrollrect.Offset( -macBorder.left , -macBorder.top );
 
         GetPeer()->ScrollRect( &scrollrect, dx, dy );
     }
@@ -1773,6 +1910,8 @@ void wxWindowMac::MacOnScroll( wxScrollEvent &event )
 
         HandleWindowEvent(wevent);
     }
+#else
+    wxUnusedVar(event);
 #endif
 }
 
@@ -1971,9 +2110,10 @@ bool wxWindowMac::MacDoRedraw( long time )
                     eevent.SetEventObject( this );
                     if ( ProcessWindowEvent( eevent ) )
                         break;
-
+#ifdef __WXOSX_IPHONE__
                     if (!UseBgCol())
                         dc.Clear();
+#endif
                 }
 
                 if ( UseBgCol() )
@@ -2159,8 +2299,9 @@ void wxWindowMac::MacRepositionScrollBars()
         int width, height ;
         GetSize( &width , &height );
 
-        width -= MacGetLeftBorderSize() + MacGetRightBorderSize();
-        height -= MacGetTopBorderSize() + MacGetBottomBorderSize();
+        auto macBorder{MacGetBorderSize()};
+        width -= macBorder.left + macBorder.right;
+        height -= macBorder.top + macBorder.bottom;
 
         wxPoint vPoint( width - scrlsize, 0 ) ;
         wxSize vSize( scrlsize, height - adjust ) ;
@@ -2246,6 +2387,12 @@ long wxWindowMac::MacGetWXBorderSize() const
 
     if ( GetPeer() && GetPeer()->NeedsFrame() )
     {
+#if wxOSX_USE_COCOA_OR_CARBON
+        // Since 10.14 MacPaintBorders() draws a line or a groove this wide.
+        if ( WX_IS_MACOS_AVAILABLE(10, 14) )
+            return wxOSXGetBorderLineWidth(this) ;
+#endif
+
         if (HasFlag(wxRAISED_BORDER) || HasFlag( wxSUNKEN_BORDER) || HasFlag(wxDOUBLE_BORDER))
         {
 #if wxOSX_USE_COCOA_OR_CARBON
@@ -2271,65 +2418,56 @@ long wxWindowMac::MacGetWXBorderSize() const
     return border ;
 }
 
-long wxWindowMac::MacGetLeftBorderSize() const
+wxMacBorderSize wxWindowMac::MacGetBorderSize() const
 {
     // the wx borders are all symmetric in mac themes
-    long border = MacGetWXBorderSize() ;
+    long borderWX = MacGetWXBorderSize();
+
+    wxMacBorderSize border{
+        .left   = borderWX,
+        .top    = borderWX,
+        .right  = borderWX,
+        .bottom = borderWX,
+    };
 
     if ( GetPeer() )
     {
         int left, top, right, bottom;
         GetPeer()->GetLayoutInset( left, top, right, bottom );
-        border -= left;
+
+        border.left     -= left;
+        border.top      -= top;
+        border.right    -= right;
+        border.bottom   -= bottom;
     }
 
     return border;
 }
 
+long wxWindowMac::MacGetLeftBorderSize() const
+{
+    return MacGetBorderSize().left;
+}
 
 long wxWindowMac::MacGetRightBorderSize() const
 {
-    // the wx borders are all symmetric in mac themes
-    long border = MacGetWXBorderSize() ;
-
-    if ( GetPeer() )
-    {
-        int left, top, right, bottom;
-        GetPeer()->GetLayoutInset( left, top, right, bottom );
-        border -= right;
-    }
-
-    return border;
+    return MacGetBorderSize().right;
 }
 
 long wxWindowMac::MacGetTopBorderSize() const
 {
-    // the wx borders are all symmetric in mac themes
-    long border = MacGetWXBorderSize() ;
-
-    if ( GetPeer() )
-    {
-        int left, top, right, bottom;
-        GetPeer()->GetLayoutInset( left, top, right, bottom );
-        border -= top;
-    }
-
-    return border;
+    return MacGetBorderSize().top;
 }
 
 long wxWindowMac::MacGetBottomBorderSize() const
 {
-    // the wx borders are all symmetric in mac themes
-    long border = MacGetWXBorderSize() ;
+    return MacGetBorderSize().bottom;
+}
 
+void wxWindowMac::MacInvalidateInsetCache() const
+{
     if ( GetPeer() )
-    {
-        int left, top, right, bottom;
-        GetPeer()->GetLayoutInset( left, top, right, bottom );
-        border -= bottom;
-    }
-
-    return border;
+        GetPeer()->InvalidateLayoutInset();
 }
 
 long wxWindowMac::MacRemoveBordersFromStyle( long style )
@@ -2384,6 +2522,7 @@ wxInt32 wxWindowMac::MacControlHit(WXEVENTHANDLERREF WXUNUSED(handler) , WXEVENT
 
     return eventNotHandledErr ;
 #else
+    wxUnusedVar(event);
     return 0;
 #endif
 }
@@ -2564,11 +2703,16 @@ bool wxWindowMac::OSXHandleKeyEvent( wxKeyEvent& event )
 #if wxUSE_ACCEL
     if (event.GetEventType() == wxEVT_CHAR_HOOK)
     {
-        wxWindow *ancestor = this;
-        while (ancestor)
+        // Check if this key is used by one of the accelerators defined by
+        // wxAcceleratorTable: note that the accelerators of the menu items
+        // are not handled here, they are used by the menu bar itself, see
+        // OSXShouldUseMenuAcceleratorForKey().
+        wxAcceleratorEntry entry;
+        wxWindow* ancestor = nullptr;
+        if ( FindAcceleratorForKey(event, entry, &ancestor) && !entry.GetMenuItem() )
         {
-            int command = ancestor->GetAcceleratorTable()->GetCommand( event );
-            if (command != -1)
+            const int command = entry.GetCommand();
+            if ( ShouldUseAcceleratorForKey(event, command, nullptr) )
             {
                 wxEvtHandler * const handler = ancestor->GetEventHandler();
 
@@ -2584,17 +2728,38 @@ bool wxWindowMac::OSXHandleKeyEvent( wxKeyEvent& event )
                 // accelerator.
                 return true;
             }
-
-            if (ancestor->IsTopNavigationDomain(wxWindow::Navigation_Accel))
-                break;
-
-            ancestor = ancestor->GetParent();
         }
     }
 #endif // wxUSE_ACCEL
 
     return false;
 }
+
+#if wxUSE_ACCEL
+
+bool wxWindowMac::OSXShouldUseMenuAcceleratorForKey( const wxKeyEvent& event )
+{
+    wxAcceleratorEntry entry;
+    if ( !FindAcceleratorForKey(event, entry, nullptr /* don't need owner */) )
+    {
+        // This key is not used by any accelerator at all.
+        return true;
+    }
+
+    wxMenuItem* const item = entry.GetMenuItem();
+    if ( !item )
+    {
+        // This one comes from wxAcceleratorTable and will be dealt with in
+        // OSXHandleKeyEvent() when we get wxEVT_CHAR_HOOK for this key, don't
+        // do anything here (and, in particular, don't send the accelerator
+        // event twice for the same key).
+        return true;
+    }
+
+    return ShouldUseAcceleratorForKey(event, entry.GetCommand(), item);
+}
+
+#endif // wxUSE_ACCEL
 
 wxSize wxWindowMac::GetDPI() const
 {
@@ -2734,6 +2899,11 @@ void wxWidgetImpl::SetDrawingEnabled(bool WXUNUSED(enabled))
 
 void wxWidgetImpl::ClipsToBounds(bool WXUNUSED(clip))
 {
+}
+
+bool wxWidgetImpl::DoesClipToBounds() const
+{
+    return false;
 }
 
 void wxWidgetImpl::AdjustClippingView(wxScrollBar* WXUNUSED(horizontal), wxScrollBar* WXUNUSED(vertical))

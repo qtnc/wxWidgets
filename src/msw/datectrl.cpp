@@ -32,8 +32,13 @@
 
 #include "wx/datectrl.h"
 #include "wx/dateevt.h"
+#include "wx/fontutil.h"
 #include "wx/uilocale.h"
 #include "wx/msw/private/uilocale.h"
+#include "wx/msw/private/custompaint.h"
+#include "wx/msw/private/darkmode.h"
+#include "wx/msw/uxtheme.h"
+#include "wx/renderer.h"
 
 wxIMPLEMENT_DYNAMIC_CLASS(wxDatePickerCtrl, wxControl);
 
@@ -230,6 +235,149 @@ bool wxDatePickerCtrl::MSWOnDateTimeChange(const NMDATETIMECHANGE& dtch)
     m_date = dt;
     wxDateEvent event(this, dt, wxEVT_DATE_CHANGED);
     return HandleWindowEvent(event);
+}
+
+bool wxDatePickerCtrl::MSWHandleMessage(WXLRESULT* result, WXUINT message,
+    WXWPARAM wParam, WXLPARAM lParam)
+{
+    // Custom paint with wxDP_ALLOWNONE or dark mode with wxDP_DROPDOWN.
+    if ( message == WM_PAINT && (HasFlag(wxDP_ALLOWNONE) ||
+        (wxMSWDarkMode::IsActive() && HasFlag(wxDP_DROPDOWN))) )
+    {
+        // Paint the control into a memory DC, specified by wParam.
+        auto defPaint = [this](HWND WXUNUSED(hwnd), WPARAM wParam) {
+            MSWDefWindowProc(WM_PAINT, wParam, 0);
+        };
+        auto postProcess = [this](const wxBitmap& bmpIn) {
+            wxBitmap bmpOut(bmpIn);
+            bmpOut.SetScaleFactor(GetDPIScaleFactor());
+            wxMemoryDC dc(bmpOut);
+            dc.SetLayoutDirection(GetLayoutDirection());
+            WinStruct<DATETIMEPICKERINFO> info;
+            ::SendMessage(m_hWnd, DTM_GETDATETIMEPICKERINFO, 0, (LPARAM)&info);
+
+            // Draw the checkbox (for both light mode and dark). In light
+            // mode, the check box is stretched too big. In dark mode, the
+            // check box is missing.
+            if ( HasFlag(wxDP_ALLOWNONE) )
+            {
+                // Get the old check box rectangle.
+                wxRect rcOld = wxRectFromRECT(info.rcCheck);
+                // Check if the rectangle is valid. Apparently, painting
+                // occurs before the layout is finished.
+                if ( rcOld.width > 0 )
+                {
+                    // Erase the old check box.
+                    wxUxThemeHandle theme(this, L"DatePicker",
+                        L"DarkMode::FileExplorerBannerContainer");
+                    // The dark mode theme is undocumented. Part DP_DATETEXT
+                    // gets the proper background colour anyway.
+                    auto bg = theme.GetColour(DP_DATETEXT, TMT_FILLCOLOR);
+                    dc.SetBrush(wxBrush(bg));
+                    dc.SetPen(*wxTRANSPARENT_PEN);
+                    dc.DrawRectangle(rcOld);
+
+                    // Locate the new check box in the center of the old.
+                    wxRect rcNew = wxRendererNative::Get().GetCheckBoxSize(this);
+                    rcNew.MakeCenteredIn(rcOld);
+
+                    // Draw the new check box. The native control always draws
+                    // the check box in the hot state.
+                    int flags = wxCONTROL_CURRENT;
+                    if ( info.stateCheck & STATE_SYSTEM_CHECKED )
+                        flags |= wxCONTROL_CHECKED;
+                    if ( !IsEnabled() )
+                        flags |= wxCONTROL_DISABLED;
+                    wxRendererNative::Get().DrawCheckBox(this, dc, rcNew, flags);
+                }
+            }
+
+            // Draw the drop-down button using font icons, for dark mode.
+            wxNativeFontInfo fontInfo;
+            if ( wxMSWDarkMode::IsActive() && HasFlag(wxDP_DROPDOWN) &&
+                wxGetIconFont(fontInfo.lf) )
+            {
+                wxRect rect = wxRectFromRECT(info.rcButton);
+                fontInfo.SetPointSize(10);
+                wxFont font(fontInfo);
+                dc.SetFont(font);
+                auto fg = IsEnabled() ? wxSYS_COLOUR_WINDOWTEXT : wxSYS_COLOUR_GRAYTEXT;
+                dc.SetTextForeground(wxSystemSettings::GetColour(fg));
+                // Draw 'Calendar' and 'BLACK DOWN-POINTING TRIANGLE'
+                dc.DrawLabel(L"\uE787 \u25BC", rect, wxALIGN_CENTER);
+            }
+
+            return bmpOut;
+        };
+        wxMSWImpl::CustomPaint(m_hWnd, defPaint, postProcess);
+        *result = 0;
+        return true;
+    }
+
+    return wxDatePickerCtrlBase::MSWHandleMessage(result, message, wParam, lParam);
+}
+
+// Subclass procedure for drop-down calendar in dark mode.
+static LRESULT CALLBACK CalendarDarkProc(HWND hwnd, UINT uMsg, WPARAM wParam,
+    LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
+{
+    wxDateTime* mousePos = (wxDateTime*)dwRefData;
+    switch ( uMsg )
+    {
+        case WM_PAINT:
+            wxMSWDarkMode::CalendarPaint(hwnd, ::DefSubclassProc, *mousePos, 0);
+            return 0;
+
+        case WM_MOUSELEAVE:
+        case WM_MOUSEMOVE:
+            wxMSWDarkMode::CalendarMouseEvent(hwnd, uMsg, lParam, *mousePos);
+            break;
+
+        case WM_NCDESTROY:
+            ::RemoveWindowSubclass(hwnd, CalendarDarkProc, uIdSubclass);
+            break;
+    }
+
+    return ::DefSubclassProc(hwnd, uMsg, wParam, lParam);
+}
+
+bool wxDatePickerCtrl::MSWOnNotify(int idCtrl, WXLPARAM lParam, WXLPARAM* result)
+{
+    NMHDR* hdr = (NMHDR*)lParam;
+    switch ( hdr->code )
+    {
+        case DTN_DROPDOWN:
+            if ( wxMSWDarkMode::IsActive() )
+            {
+                // Set dark mode on the calendar control, which is created
+                // upon every drop-down.
+                HWND hwndCal = (HWND)::SendMessage(hdr->hwndFrom,
+                    DTM_GETMONTHCAL, 0, 0);
+                if ( !hwndCal )
+                    break;
+
+                // Disable visual themes so that MCM_SETCOLOR takes effect.
+                wxMSWDarkMode::SetTheme(hwndCal, L"", L"");
+                wxMSWDarkMode::CalendarSetColour(hwndCal);
+
+                // Disabling visual themes changes the calendar size. Resize
+                // the parent to fit.
+                RECT rcCal = { };
+                ::SendMessage(hwndCal, MCM_GETMINREQRECT, 0, (LPARAM)&rcCal);
+                // Parent size is calendar size plus an observed fixed margin.
+                auto w = rcCal.right - rcCal.left + 10;
+                auto h = rcCal.bottom - rcCal.top + 10;
+                ::SetWindowPos(::GetParent(hwndCal), nullptr, 0, 0, w, h,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+                // Subclass the control to handle painting and mouse tracking.
+                m_mousePos =  wxInvalidDateTime;
+                ::SetWindowSubclass(hwndCal, CalendarDarkProc, 1, (DWORD_PTR)&m_mousePos);
+            }
+            break;
+    }
+
+    return wxDatePickerCtrlBase::MSWOnNotify(idCtrl, lParam, result);
 }
 
 #endif // wxUSE_DATEPICKCTRL

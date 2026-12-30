@@ -818,9 +818,7 @@ int wxKillAllChildren(long pid, wxSignal sig, wxKillError *krc, int flags)
     }
 
     //Fill in the size of the structure before using it.
-    PROCESSENTRY32 pe;
-    wxZeroMemory(pe);
-    pe.dwSize = sizeof(PROCESSENTRY32);
+    WinStructWordSize<PROCESSENTRY32> pe;
 
     // Walk the snapshot of the processes, and for each process,
     // kill it if its parent is pid.
@@ -1057,10 +1055,8 @@ OSVERSIONINFOEXW wxGetWindowsVersionInfo()
         }
     }
 
-#ifdef __VISUALC__
-    #pragma warning(push)
-    #pragma warning(disable:4996) // 'xxx': was declared deprecated
-#endif
+    // GetVersionExW() is deprecated in Windows SDK now.
+    wxWARNING_SUPPRESS_DEPRECATED()
 
     if ( !::GetVersionExW(reinterpret_cast<OSVERSIONINFOW *>(&info)) )
     {
@@ -1068,9 +1064,7 @@ OSVERSIONINFOEXW wxGetWindowsVersionInfo()
         wxFAIL_MSG( "GetVersionEx() unexpectedly failed" );
     }
 
-#ifdef __VISUALC__
-    #pragma warning(pop)
-#endif
+    wxWARNING_RESTORE_DEPRECATED()
 
     return info;
 }
@@ -1206,6 +1200,52 @@ wxString wxGetOsDescription()
                            info.dwMajorVersion,
                            info.dwMinorVersion);
             }
+
+            DWORD productType = 0;
+            if ( !wxIsWindowsServer()
+                && GetProductInfo(
+                    info.dwMajorVersion, info.dwMinorVersion,
+                    0, 0, // service pack major/minor
+                    &productType) )
+            {
+                switch (productType) {
+                case PRODUCT_PROFESSIONAL:
+                    str << " Pro";
+                    break;
+
+                case PRODUCT_CORE:
+                    str << " Home";
+                    break;
+
+                case PRODUCT_ENTERPRISE:
+                    str << " Enterprise";
+                    break;
+
+                default:
+                    // There are dozens of other possibilities (see
+                    // GetProductInfo docs), but for now we only care
+                    // about the most common ones.
+                    break;
+                }
+            }
+
+#if wxUSE_REGKEY
+            wxRegKey key(wxRegKey::HKLM,
+                "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+
+            if ( key.Exists() )
+            {
+                constexpr const char* VALUE_DISPLAY_VERSION = "DisplayVersion";
+
+                wxString displayVersion;
+                if ( key.HasValue(VALUE_DISPLAY_VERSION) &&
+                        key.QueryValue(VALUE_DISPLAY_VERSION, displayVersion) &&
+                            !displayVersion.empty() )
+                {
+                    str << " " << displayVersion;
+                }
+            }
+#endif // wxUSE_REGKEY
 
             str << wxT(" (")
                 << wxString::Format(
@@ -1713,35 +1753,6 @@ wxCreateHiddenWindow(LPCTSTR *pclassname, LPCTSTR classname, WNDPROC wndproc)
     }
 
     return hwnd;
-}
-
-bool wxMoveToTrash(const wxString& path)
-{
-    // SHFileOperation needs double null termination string
-    // but without separator at the end of the path
-    wxString pathStr(path);
-    if ( pathStr.Last() == wxFILE_SEP_PATH )
-        pathStr.RemoveLast();
-    pathStr += wxT('\0');
-
-    SHFILEOPSTRUCT fileop;
-    wxZeroMemory(fileop);
-    fileop.wFunc = FO_DELETE;
-    fileop.pFrom = pathStr.t_str();
-    fileop.fFlags = FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
-
-    const int ret = SHFileOperation(&fileop);
-    if ( ret != 0 || fileop.fAnyOperationsAborted )
-    {
-        // Note that the return value from SHFileOperation() is not a standard
-        // Win32 error code, so we can't use wxLogSysError() here.
-        wxLogError(_("'%s' couldn't be moved to trash: error 0x%08x"),
-                   path,
-                   ret);
-        return false;
-    }
-
-    return true;
 }
 
 int wxCMPFUNC_CONV wxCmpNatural(const wxString& s1, const wxString& s2)

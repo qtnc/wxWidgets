@@ -23,6 +23,13 @@ class WXDLLIMPEXP_FWD_CORE wxNonOwnedWindow;
     typedef wxWidgetImpl wxOSXWidgetImpl;
 #endif
 
+struct wxMacBorderSize
+{
+    long left;
+    long top;
+    long right;
+    long bottom;
+};
 
 class WXDLLIMPEXP_CORE wxWindowMac: public wxWindowBase
 {
@@ -54,6 +61,7 @@ public:
 
     // implement base class pure virtuals
     virtual void SetLabel( const wxString& label ) override;
+    virtual void SetAccessibleName(const wxString& name) override;
     virtual wxString GetLabel() const override;
 
     virtual void Raise() override;
@@ -126,6 +134,14 @@ public:
 
 #endif
 
+    virtual wxVisualAttributes GetDefaultAttributes() const override
+    {
+        return GetClassDefaultAttributes(GetWindowVariant());
+    }
+
+    static wxVisualAttributes
+    GetClassDefaultAttributes(wxWindowVariant variant = wxWINDOW_VARIANT_NORMAL);
+
     // implementation from now on
     // --------------------------
 
@@ -189,10 +205,17 @@ public:
     wxNonOwnedWindow*   MacGetTopLevelWindow() const ;
 
     virtual long        MacGetWXBorderSize() const;
-    virtual long        MacGetLeftBorderSize() const ;
-    virtual long        MacGetRightBorderSize() const ;
-    virtual long        MacGetTopBorderSize() const ;
-    virtual long        MacGetBottomBorderSize() const ;
+
+    // Border adjusted for inset/"aura", if any.
+    virtual wxMacBorderSize MacGetBorderSize() const;
+    virtual long            MacGetLeftBorderSize() const;
+    virtual long            MacGetRightBorderSize() const;
+    virtual long            MacGetTopBorderSize() const;
+    virtual long            MacGetBottomBorderSize() const;
+
+    // Must be called whenever window style changes result in changes to layout
+    // insets (`-[NSView alignmentRectInsets:]`, used for MacGetBorderSize())
+    virtual void        MacInvalidateInsetCache() const;
 
     virtual void        MacSuperChangedPosition() ;
 
@@ -224,6 +247,7 @@ public:
 
     // sets NSView.clipsToBounds property
     void                MacClipsToBounds( bool clip );
+    bool                MacDoesClipToBounds() const;
 
     // returns true if children have to clipped to the content area
     // (e.g., scrolled windows)
@@ -255,6 +279,10 @@ public:
 
     // the 'true' OS level control for this wxWindow
     wxOSXWidgetImpl*    GetPeer() const;
+
+    // the peer of this window if it is a label which can be used as the
+    // accessibility title of the next control, or nullptr otherwise
+    virtual wxOSXWidgetImpl* GetLabelPeer() const { return nullptr; }
 
     // optimization to avoid creating a user pane in wxWindow::Create if we already know
     // we will replace it with our own peer
@@ -296,6 +324,18 @@ public:
 
     virtual bool        OSXHandleClicked( double timestampsec );
     virtual bool        OSXHandleKeyEvent( wxKeyEvent& event );
+
+#if wxUSE_ACCEL
+    // Return false if the menu accelerator using the key corresponding to the
+    // given event shouldn't be used because this window needs this key for
+    // its own purposes.
+    //
+    // Note that this function only deals with the accelerators of the menu
+    // items, the ones defined by wxAcceleratorTable are checked later, from
+    // OSXHandleKeyEvent() itself.
+    bool                OSXShouldUseMenuAcceleratorForKey( const wxKeyEvent& event );
+#endif // wxUSE_ACCEL
+
     virtual void        OSXSimulateFocusEvents();
 
     bool                IsNativeWindowWrapper() const { return m_isNativeWindowWrapper; }
@@ -329,9 +369,6 @@ protected:
     mutable wxRegion    m_cachedClippedRegion ;
     mutable wxRegion    m_cachedClippedClientRegion ;
 
-    // insets of the mac control from the wx top left corner
-    wxPoint             m_macTopLeftInset ;
-    wxPoint             m_macBottomRightInset ;
     wxByte              m_macAlpha ;
 
     wxScrollBar*        m_hScrollBar ;

@@ -35,7 +35,6 @@
 #endif
 
 #include "wx/private/localeset.h"
-#include "wx/private/make_unique.h"
 
 #include "textentrytest.h"
 #include "testableframe.h"
@@ -47,88 +46,44 @@
 static const int TEXT_HEIGHT = 200;
 
 #if defined(__WXMSW__) && !defined(__WXUNIVERSAL__)
-#define wxHAS_2CHAR_NEWLINES 1
-#else
-#define wxHAS_2CHAR_NEWLINES 0
+    #define wxHAS_2CHAR_NEWLINES
+    #if wxUSE_UIACTIONSIMULATOR && wxUSE_RICHEDIT
+        #define wxHAS_TEXT_URL_TEST
+    #endif
 #endif
 
 // ----------------------------------------------------------------------------
 // test class
 // ----------------------------------------------------------------------------
 
-class TextCtrlTestCase : public TextEntryTestCase, public CppUnit::TestCase
+class TextCtrlTestCase : public TextEntryTestCase
 {
 public:
-    TextCtrlTestCase() { }
-
-    virtual void setUp() override;
-    virtual void tearDown() override;
-
-private:
-    virtual wxTextEntry *GetTestEntry() const override { return m_text; }
-    virtual wxWindow *GetTestWindow() const override { return m_text; }
-
-    #define SINGLE_AND_MULTI_TESTS() \
-        WXUISIM_TEST( ReadOnly ); \
-        CPPUNIT_TEST( StreamInput ); \
-        CPPUNIT_TEST( Redirector )
-
-    CPPUNIT_TEST_SUITE( TextCtrlTestCase );
-        // These tests run for single line text controls.
-        wxTEXT_ENTRY_TESTS();
-        WXUISIM_TEST( MaxLength );
-        CPPUNIT_TEST( PositionToXYSingleLine );
-        CPPUNIT_TEST( XYToPositionSingleLine );
-        CPPUNIT_TEST( HitTestSingleLine );
-        SINGLE_AND_MULTI_TESTS();
-
-        // Now switch to the multi-line text controls.
-        CPPUNIT_TEST( PseudoTestSwitchToMultiLineStyle );
-
-        // Rerun the text entry tests not specific to single line controls for
-        // multiline ones now.
-        wxTEXT_ENTRY_TESTS();
-        WXUISIM_TEST( MaxLength );
-        SINGLE_AND_MULTI_TESTS();
-
-
-        // All tests from now on are for multi-line controls only.
-        CPPUNIT_TEST( MultiLineReplace );
-        //WXUISIM_TEST( ProcessEnter );
-        WXUISIM_TEST( Url );
-        CPPUNIT_TEST( Style );
-        CPPUNIT_TEST( FontStyle );
-        CPPUNIT_TEST( Lines );
-#if wxUSE_LOG
-        CPPUNIT_TEST( LogTextCtrl );
-#endif // wxUSE_LOG
-        CPPUNIT_TEST( LongText );
-        CPPUNIT_TEST( PositionToCoords );
-        CPPUNIT_TEST( PositionToCoordsRich );
-        CPPUNIT_TEST( PositionToCoordsRich2 );
-        CPPUNIT_TEST( PositionToXYMultiLine );
-        CPPUNIT_TEST( XYToPositionMultiLine );
-#if wxUSE_RICHEDIT
-        CPPUNIT_TEST( PositionToXYMultiLineRich );
-        CPPUNIT_TEST( XYToPositionMultiLineRich );
-        CPPUNIT_TEST( PositionToXYMultiLineRich2 );
-        CPPUNIT_TEST( XYToPositionMultiLineRich2 );
-#endif // wxUSE_RICHEDIT
-    CPPUNIT_TEST_SUITE_END();
-
-    void PseudoTestSwitchToMultiLineStyle()
+    // The style is specified by the derived class below to run the same tests
+    // for the multi-line controls too.
+    explicit TextCtrlTestCase(long style = 0)
+        : m_style(style)
     {
-        ms_style = wxTE_MULTILINE;
+        CreateText(0);
     }
 
-    void MultiLineReplace();
+
+protected:
+    virtual wxTextEntry *GetTestEntry() const override { return m_text.get(); }
+    virtual wxWindow *GetTestWindow() const override { return m_text.get(); }
+
+    // These tests are run for both single and multi-line controls.
     void ReadOnly();
     void MaxLength();
     void StreamInput();
     void Redirector();
-    void HitTestSingleLine();
+
+    // And these ones only make sense for the multi-line ones.
+    void MultiLineReplace();
     //void ProcessEnter();
+#ifdef wxHAS_TEXT_URL_TEST
     void Url();
+#endif
     void Style();
     void FontStyle();
     void Lines();
@@ -147,6 +102,9 @@ private:
     void PositionToXYMultiLineRich2();
     void XYToPositionMultiLineRich2();
 #endif // wxUSE_RICHEDIT
+
+    // While these ones are only for the single line controls.
+    void HitTestSingleLine();
     void PositionToXYSingleLine();
     void XYToPositionSingleLine();
 
@@ -154,41 +112,100 @@ private:
     void DoPositionToXYMultiLine(long style);
     void DoXYToPositionMultiLine(long style);
 
-    // Create the control with the following styles added to ms_style which may
+    // Create the control with the following styles added to m_style which may
     // (or not) already contain wxTE_MULTILINE.
     void CreateText(long extraStyles);
 
     // Return a string pattern of length _len_ used as text lines in multi-line control
     static wxString MakeLinePattern(int len = 100);
 
-    wxTextCtrl *m_text;
+    std::unique_ptr<wxTextCtrl> m_text;
 
-    static long ms_style;
+    std::unique_ptr<wxWindow> m_dummySibling;
+
+    const long m_style;
 
     wxDECLARE_NO_COPY_CLASS(TextCtrlTestCase);
 };
 
-// register in the unnamed registry so that these tests are run by default
-CPPUNIT_TEST_SUITE_REGISTRATION( TextCtrlTestCase );
+// Fixture used for running the same tests for the multi-line controls.
+class MultiLineTextCtrlTestCase : public TextCtrlTestCase
+{
+public:
+    MultiLineTextCtrlTestCase() : TextCtrlTestCase(wxTE_MULTILINE) { }
 
-// also include in its own registry so that these tests can be run alone
-CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( TextCtrlTestCase, "TextCtrlTestCase" );
+    wxDECLARE_NO_COPY_CLASS(MultiLineTextCtrlTestCase);
+};
+
+// All wxTextEntry tests are run for both single and multi-line controls.
+wxTEXT_ENTRY_TESTS(TextCtrlTestCase, "wxTextCtrl",
+                   "[wxTextCtrl][text-entry]");
+wxTEXT_ENTRY_TESTS(MultiLineTextCtrlTestCase, "wxTextCtrl::MultiLine",
+                   "[wxTextCtrl][multiline][text-entry]");
+
+// And so are the tests defined using this macro.
+#define wxTEXT_CTRL_TESTS(name)                                              \
+    wxTEST_CASE_FOR_METHOD(TextCtrlTestCase, "wxTextCtrl", name,             \
+                           "[wxTextCtrl]")                                   \
+    wxTEST_CASE_FOR_METHOD(MultiLineTextCtrlTestCase, "wxTextCtrl::MultiLine",\
+                           name, "[wxTextCtrl][multiline]")
+
+#if wxUSE_UIACTIONSIMULATOR
+    wxTEXT_CTRL_TESTS(ReadOnly)
+    wxTEXT_CTRL_TESTS(MaxLength)
+#endif // wxUSE_UIACTIONSIMULATOR
+
+wxTEXT_CTRL_TESTS(StreamInput)
+wxTEXT_CTRL_TESTS(Redirector)
+
+// The remaining tests are only run for the controls of a single kind.
+#define wxTEXT_CTRL_SINGLE_LINE_TEST(name)                                   \
+    wxTEST_CASE_FOR_METHOD(TextCtrlTestCase, "wxTextCtrl", name,             \
+                           "[wxTextCtrl]")
+
+#define wxTEXT_CTRL_MULTI_LINE_TEST(name)                                    \
+    wxTEST_CASE_FOR_METHOD(MultiLineTextCtrlTestCase, "wxTextCtrl::MultiLine",\
+                           name, "[wxTextCtrl][multiline]")
+
+wxTEXT_CTRL_SINGLE_LINE_TEST(HitTestSingleLine)
+wxTEXT_CTRL_SINGLE_LINE_TEST(PositionToXYSingleLine)
+wxTEXT_CTRL_SINGLE_LINE_TEST(XYToPositionSingleLine)
+
+wxTEXT_CTRL_MULTI_LINE_TEST(MultiLineReplace)
+#ifdef wxHAS_TEXT_URL_TEST
+    wxTEXT_CTRL_MULTI_LINE_TEST(Url)
+#endif
+wxTEXT_CTRL_MULTI_LINE_TEST(Style)
+wxTEXT_CTRL_MULTI_LINE_TEST(FontStyle)
+wxTEXT_CTRL_MULTI_LINE_TEST(Lines)
+#if wxUSE_LOG
+    wxTEXT_CTRL_MULTI_LINE_TEST(LogTextCtrl)
+#endif // wxUSE_LOG
+wxTEXT_CTRL_MULTI_LINE_TEST(LongText)
+wxTEXT_CTRL_MULTI_LINE_TEST(PositionToCoords)
+wxTEXT_CTRL_MULTI_LINE_TEST(PositionToCoordsRich)
+wxTEXT_CTRL_MULTI_LINE_TEST(PositionToCoordsRich2)
+wxTEXT_CTRL_MULTI_LINE_TEST(PositionToXYMultiLine)
+wxTEXT_CTRL_MULTI_LINE_TEST(XYToPositionMultiLine)
+#if wxUSE_RICHEDIT
+    wxTEXT_CTRL_MULTI_LINE_TEST(PositionToXYMultiLineRich)
+    wxTEXT_CTRL_MULTI_LINE_TEST(XYToPositionMultiLineRich)
+    wxTEXT_CTRL_MULTI_LINE_TEST(PositionToXYMultiLineRich2)
+    wxTEXT_CTRL_MULTI_LINE_TEST(XYToPositionMultiLineRich2)
+#endif // wxUSE_RICHEDIT
 
 // ----------------------------------------------------------------------------
 // test initialization
 // ----------------------------------------------------------------------------
 
-// This is 0 initially and set to wxTE_MULTILINE later to allow running the
-// same tests for both single and multi line controls.
-long TextCtrlTestCase::ms_style = 0;
-
 void TextCtrlTestCase::CreateText(long extraStyles)
 {
-    const long style = ms_style | extraStyles;
+    const long style = m_style | extraStyles;
     const int h = (style & wxTE_MULTILINE) ? TEXT_HEIGHT : -1;
-    m_text = new wxTextCtrl(wxTheApp->GetTopWindow(), wxID_ANY, "",
-                            wxDefaultPosition, wxSize(400, h),
-                            style);
+    m_dummySibling = make_unique<wxWindow>(wxTheApp->GetTopWindow(), wxID_ANY);
+    m_text = make_unique<wxTextCtrl>(wxTheApp->GetTopWindow(), wxID_ANY, "",
+                                     wxDefaultPosition, wxSize(400, h),
+                                     style);
 }
 
 wxString TextCtrlTestCase::MakeLinePattern(int len)
@@ -199,16 +216,6 @@ wxString TextCtrlTestCase::MakeLinePattern(int len)
         pattern += '0' + i % 10;
 
     return pattern;
-}
-
-void TextCtrlTestCase::setUp()
-{
-    CreateText(0);
-}
-
-void TextCtrlTestCase::tearDown()
-{
-    wxDELETE(m_text);
 }
 
 // ----------------------------------------------------------------------------
@@ -223,24 +230,25 @@ void TextCtrlTestCase::MultiLineReplace()
 
     m_text->Replace(6, 13, "changed");
 
-    CPPUNIT_ASSERT_EQUAL("Hello changed\n"
-                         "0123456789012",
-                         m_text->GetValue());
-    CPPUNIT_ASSERT_EQUAL(13, m_text->GetInsertionPoint());
+    CHECK(m_text->GetValue() == "Hello changed\n"
+                         "0123456789012");
+    CHECK(m_text->GetInsertionPoint() == 13);
 
     m_text->Replace(13, -1, "");
-    CPPUNIT_ASSERT_EQUAL("Hello changed", m_text->GetValue());
-    CPPUNIT_ASSERT_EQUAL(13, m_text->GetInsertionPoint());
+    CHECK(m_text->GetValue() == "Hello changed");
+    CHECK(m_text->GetInsertionPoint() == 13);
 }
 
 void TextCtrlTestCase::ReadOnly()
 {
 #if wxUSE_UIACTIONSIMULATOR
+    if ( !EnableUITests() )
+        return;
+
     // we need a read only control for this test so recreate it
-    delete m_text;
     CreateText(wxTE_READONLY);
 
-    EventCounter updated(m_text, wxEVT_TEXT);
+    EventCounter updated(m_text.get(), wxEVT_TEXT);
 
     m_text->SetFocus();
 
@@ -248,8 +256,8 @@ void TextCtrlTestCase::ReadOnly()
     sim.Text("abcdef");
     wxYield();
 
-    CPPUNIT_ASSERT_EQUAL("", m_text->GetValue());
-    CPPUNIT_ASSERT_EQUAL(0, updated.GetCount());
+    CHECK(m_text->GetValue() == "");
+    CHECK(updated.GetCount() == 0);
 
     // SetEditable() is supposed to override wxTE_READONLY
     m_text->SetEditable(true);
@@ -266,93 +274,168 @@ void TextCtrlTestCase::ReadOnly()
     sim.Text("abcdef");
     wxYield();
 
-    CPPUNIT_ASSERT_EQUAL("abcdef", m_text->GetValue());
-    CPPUNIT_ASSERT_EQUAL(6, updated.GetCount());
+    CHECK(m_text->GetValue() == "abcdef");
+    CHECK(updated.GetCount() == 6);
 #endif
 }
 
 void TextCtrlTestCase::MaxLength()
 {
 #if wxUSE_UIACTIONSIMULATOR
+    if ( !EnableUITests() )
+        return;
+
     wxUIActionSimulator sim;
 
-    if ( ms_style == wxTE_MULTILINE )
+    if ( m_style == wxTE_MULTILINE )
     {
-#if defined(__WXMSW__) || defined(__WXGTK3__) || defined(__WXQT__)
-        delete m_text;
+#if wxUSE_CLIPBOARD && \
+        (defined(__WXMSW__) || defined(__WXGTK3__) || defined(__WXQT__))
         CreateText(wxTE_DONTWRAP);
-        EventCounter maxlen(m_text, wxEVT_TEXT_MAXLEN);
+        EventCounter maxlen(m_text.get(), wxEVT_TEXT_MAXLEN);
 
         m_text->SetMaxLength(250);
-        m_text->SetFocus();
-        wxYield();
+
+        auto clipboardContainsText = [](const wxString &text)
+        {
+            wxClipboardLocker lock;
+
+            if ( !lock )
+                return false;
+
+            wxTextDataObject data;
+            return wxTheClipboard->GetData(data) && data.GetText() == text;
+        };
+
+        auto setClipboardText = [&clipboardContainsText](const wxString &text)
+        {
+            REQUIRE(WaitFor("wxTextCtrl clipboard setup",
+                            [&]()
+                            {
+                                wxClipboardLocker lock;
+
+                                if ( !lock )
+                                    return false;
+
+                                wxTheClipboard->Clear();
+                                return wxTheClipboard->SetData(
+                                    new wxTextDataObject(text));
+                            }));
+            REQUIRE(WaitFor("wxTextCtrl clipboard update",
+                            [&]() { return clipboardContainsText(text); }));
+        };
+
+        auto waitForPaste =
+            [this](const char *what, const std::function<bool()> &pred)
+        {
+            const wxString valueBeforePaste = m_text->GetValue();
+            REQUIRE(WaitFor(what,
+                            [&]()
+                            {
+                                if ( pred() )
+                                    return true;
+
+                                if ( m_text->GetValue() == valueBeforePaste )
+                                    m_text->Paste();
+
+                                return pred();
+                            }));
+        };
 
         const wxString linePattern = MakeLinePattern();
 
         m_text->AppendText(linePattern);
-        m_text->SelectAll();
-        m_text->Copy();
+        setClipboardText(linePattern);
 
         m_text->SetInsertionPointEnd();
 
-        sim.Char(WXK_RETURN);
-        sim.Char('v', wxMOD_CONTROL); // Paste copied line.
-        wxYield();
+        // Use Paste() directly instead of simulating Ctrl+V: this still uses
+        // the native paste path, but avoids focus-dependent key delivery.
+        m_text->WriteText("\n");
+        waitForPaste("wxTextCtrl first paste",
+                     [&]()
+                     {
+                         return m_text->GetNumberOfLines() == 2 &&
+                                m_text->GetLineText(1) == linePattern;
+                     });
 
-        CPPUNIT_ASSERT_EQUAL(0, maxlen.GetCount());
+        CHECK(maxlen.GetCount() == 0);
 
         m_text->SetInsertionPointEnd();
 
-        sim.Char(WXK_RETURN);
+        m_text->WriteText("\n");
         wxYield();
 
-        sim.Char('v', wxMOD_CONTROL); // Paste copied line (2nd time).
-        WaitFor("wxTextCtrl update", [&]() { return maxlen.GetCount() != 0; });
+        waitForPaste("wxTextCtrl max length update",
+                     [&]()
+                     {
+                         if ( maxlen.GetCount() == 0 ||
+                              m_text->GetNumberOfLines() != 3 )
+                             return false;
 
-        CPPUNIT_ASSERT_EQUAL(1, maxlen.GetCount()); // Maximum length reached.
+                         const int lineLength = m_text->GetLineText(2).length();
+                         return lineLength == 46 || lineLength == 48;
+                     });
+
+        CHECK(maxlen.GetCount() == 1); // Maximum length reached.
         maxlen.Clear();
 
-        sim.Text("7"); // Should be rejected.
-        WaitFor("wxTextCtrl update", [&]() { return maxlen.GetCount() != 0; });
+        setClipboardText("7");
+        const wxString valueBeforeRejectedPaste = m_text->GetValue();
+        waitForPaste("wxTextCtrl rejected paste update",
+                     [&]()
+                     {
+                         return maxlen.GetCount() != 0 &&
+                                m_text->GetValue() == valueBeforeRejectedPaste;
+                     });
 
-        CPPUNIT_ASSERT_EQUAL(1, maxlen.GetCount());
+        CHECK(maxlen.GetCount() == 1);
         maxlen.Clear();
 
         // Depending on the underlying system, the new line (NL) could be
         // LF, CR or CRLF, and as a consequence the length of the last line
         // should be 50 - 2*NL.
 
-        CPPUNIT_ASSERT_EQUAL(3, m_text->GetNumberOfLines());
+        CHECK(m_text->GetNumberOfLines() == 3);
 
         int lineLength = m_text->GetLineText(0).length(); // 1st line
-        CPPUNIT_ASSERT_EQUAL(100, lineLength);
+        CHECK(lineLength == 100);
 
         lineLength = m_text->GetLineText(1).length(); // 2nd line
-        CPPUNIT_ASSERT_EQUAL(100, lineLength);
+        CHECK(lineLength == 100);
 
         lineLength = m_text->GetLineText(2).length(); // 3rd line
-        CPPUNIT_ASSERT( (lineLength == 46 || lineLength == 48) );
+        CHECK( (lineLength == 46 || lineLength == 48) );
 
         // Try to paste a long string into a shorter selection:
 
-        m_text->SetSelection(0, 20);  // selection is: 01234567890123456789
-        m_text->Copy();
+        // This test is about paste handling, so avoid depending on Copy().
+        setClipboardText(linePattern.Left(20));
         m_text->SetSelection(15, 21); // selection is: 567890
-        m_text->Paste(); // Only the first six characters can actually be pasted.
-        WaitFor("wxTextCtrl update", [&]() { return maxlen.GetCount() != 0; });
+        waitForPaste("wxTextCtrl selection paste update",
+                     [&]()
+                     {
+                         if ( maxlen.GetCount() == 0 )
+                             return false;
+
+                         const auto line = m_text->GetLineText(0);
+                         return line[15].GetValue() == '0' &&
+                                line[20].GetValue() == '5' &&
+                                line[21].GetValue() == '1';
+                     });
         const auto line = m_text->GetLineText(0);
-        CPPUNIT_ASSERT( (line[15].GetValue() == '0' &&
+        CHECK( (line[15].GetValue() == '0' &&
                          line[20].GetValue() == '5' &&
                          line[21].GetValue() == '1') );
-        CPPUNIT_ASSERT_EQUAL(1, maxlen.GetCount());
+        CHECK(maxlen.GetCount() == 1);
         maxlen.Clear();
 
         // Now, despite the maximum length of 250 set above, adding additional
         // content to the control programmatically is still possible/allowed:
         m_text->AppendText(wxString::Format("\n%s", linePattern));
-        CPPUNIT_ASSERT_EQUAL(4, m_text->GetNumberOfLines());
-        CPPUNIT_ASSERT_EQUAL(0, maxlen.GetCount());
-#endif // __WXMSW__ || __WXGTK3__ || __WXQT__
+        CHECK(m_text->GetNumberOfLines() == 4);
+        CHECK(maxlen.GetCount() == 0);
+#endif // wxUSE_CLIPBOARD && (__WXMSW__ || __WXGTK3__ || __WXQT__)
     }
     else // !wxTE_MULTILINE
     {
@@ -363,8 +446,8 @@ void TextCtrlTestCase::MaxLength()
     #endif
 #endif
 
-        EventCounter updated(m_text, wxEVT_TEXT);
-        EventCounter maxlen(m_text, wxEVT_TEXT_MAXLEN);
+        EventCounter updated(m_text.get(), wxEVT_TEXT);
+        EventCounter maxlen(m_text.get(), wxEVT_TEXT_MAXLEN);
 
         m_text->SetMaxLength(10);
         m_text->SetFocus();
@@ -373,13 +456,13 @@ void TextCtrlTestCase::MaxLength()
         sim.Text("abcdef");
         wxYield();
 
-        CPPUNIT_ASSERT_EQUAL(0, maxlen.GetCount());
+        CHECK(maxlen.GetCount() == 0);
 
         sim.Text("ghij");
         wxYield();
 
-        CPPUNIT_ASSERT_EQUAL(0, maxlen.GetCount());
-        CPPUNIT_ASSERT_EQUAL(10, updated.GetCount());
+        CHECK(maxlen.GetCount() == 0);
+        CHECK(updated.GetCount() == 10);
 
         maxlen.Clear();
         updated.Clear();
@@ -387,8 +470,8 @@ void TextCtrlTestCase::MaxLength()
         sim.Text("k");
         wxYield();
 
-        CPPUNIT_ASSERT_EQUAL(1, maxlen.GetCount());
-        CPPUNIT_ASSERT_EQUAL(0, updated.GetCount());
+        CHECK(maxlen.GetCount() == 1);
+        CHECK(updated.GetCount() == 0);
 
         maxlen.Clear();
         updated.Clear();
@@ -398,8 +481,8 @@ void TextCtrlTestCase::MaxLength()
         sim.Text("k");
         wxYield();
 
-        CPPUNIT_ASSERT_EQUAL(0, maxlen.GetCount());
-        CPPUNIT_ASSERT_EQUAL(1, updated.GetCount());
+        CHECK(maxlen.GetCount() == 0);
+        CHECK(updated.GetCount() == 1);
     }
 #endif
 }
@@ -411,7 +494,7 @@ void TextCtrlTestCase::StreamInput()
         // Ensure we use decimal point and not a comma.
         wxCLocaleSetter setCLocale;
 
-        *m_text << "stringinput"
+        *m_text.get() << "stringinput"
                 << 10
                 << 1000L
                 << 3.14f
@@ -420,13 +503,13 @@ void TextCtrlTestCase::StreamInput()
                 << L'b';
     }
 
-    CPPUNIT_ASSERT_EQUAL("stringinput1010003.142.71ab", m_text->GetValue());
+    CHECK(m_text->GetValue() == "stringinput1010003.142.71ab");
 
     m_text->SetValue("");
 
 #if wxHAS_TEXT_WINDOW_STREAM
 
-    std::ostream stream(m_text);
+    std::ostream stream(m_text.get());
 
     // We don't test a wide character as this is not a wide stream
     stream << "stringinput"
@@ -438,7 +521,7 @@ void TextCtrlTestCase::StreamInput()
 
     stream.flush();
 
-    CPPUNIT_ASSERT_EQUAL("stringinput1010003.142.71a", m_text->GetValue());
+    CHECK(m_text->GetValue() == "stringinput1010003.142.71a");
 
 #endif // wxHAS_TEXT_WINDOW_STREAM
 #endif // !__WXOSX__
@@ -448,7 +531,7 @@ void TextCtrlTestCase::Redirector()
 {
 #if wxHAS_TEXT_WINDOW_STREAM
 
-    wxStreamToTextRedirector redirect(m_text);
+    wxStreamToTextRedirector redirect(m_text.get());
 
     std::cout << "stringinput"
               << 10
@@ -457,7 +540,7 @@ void TextCtrlTestCase::Redirector()
               << 2.71
               << 'a';
 
-    CPPUNIT_ASSERT_EQUAL("stringinput1010003.142.71a", m_text->GetValue());
+    CHECK(m_text->GetValue() == "stringinput1010003.142.71a");
 
 #endif
 }
@@ -544,7 +627,7 @@ void TextCtrlTestCase::ProcessEnter()
     wxTestableFrame* frame = wxStaticCast(wxTheApp->GetTopWindow(),
                                           wxTestableFrame);
 
-    EventCounter count(m_text, wxEVT_TEXT_ENTER);
+    EventCounter count(m_text.get(), wxEVT_TEXT_ENTER);
 
     m_text->SetFocus();
 
@@ -552,10 +635,9 @@ void TextCtrlTestCase::ProcessEnter()
     sim.Char(WXK_RETURN);
     wxYield();
 
-    CPPUNIT_ASSERT_EQUAL(0, frame->GetEventCount(wxEVT_TEXT_ENTER));
+    CHECK(frame->GetEventCount(wxEVT_TEXT_ENTER) == 0);
 
     // we need a text control with wxTE_PROCESS_ENTER for this test
-    delete m_text;
     CreateText(wxTE_PROCESS_ENTER);
 
     m_text->SetFocus();
@@ -563,58 +645,68 @@ void TextCtrlTestCase::ProcessEnter()
     sim.Char(WXK_RETURN);
     wxYield();
 
-    CPPUNIT_ASSERT_EQUAL(1, frame->GetEventCount(wxEVT_TEXT_ENTER));
+    CHECK(frame->GetEventCount(wxEVT_TEXT_ENTER) == 1);
 #endif
 }
 #endif
 
+#ifdef wxHAS_TEXT_URL_TEST
 void TextCtrlTestCase::Url()
 {
-#if wxUSE_UIACTIONSIMULATOR && defined(__WXMSW__) && !defined(__WXUNIVERSAL__)
-    // For some reason, this test sporadically fails when run in AppVeyor or
-    // GitHub Actions CI environments, even though it passes locally.
-    if ( IsAutomaticTest() )
-        return;
-
-    delete m_text;
     CreateText(wxTE_RICH | wxTE_AUTO_URL);
 
     m_text->AppendText("http://www.wxwidgets.org");
 
+    YieldForAWhile();
+
+    const long urlStart = 0;
+    const long urlEnd = m_text->GetLastPosition();
+
+    const wxPoint posStart = m_text->PositionToCoords(urlStart);
+    const wxPoint posEnd = m_text->PositionToCoords(urlEnd);
+    REQUIRE(posStart != wxDefaultPosition);
+    REQUIRE(posEnd != wxDefaultPosition);
+
+    const wxPoint urlPoint((posStart.x + posEnd.x) / 2,
+                           posStart.y +
+                               std::max(1, m_text->GetCharHeight() / 2));
+
+    long hitPos = wxNOT_FOUND;
+    REQUIRE(m_text->HitTest(urlPoint, &hitPos) == wxTE_HT_ON_TEXT);
+    REQUIRE(hitPos >= urlStart);
+    REQUIRE(hitPos < urlEnd);
+
+    EventCounter url(m_text.get(), wxEVT_TEXT_URL);
+
     wxUIActionSimulator sim;
-    sim.MouseMove(m_text->ClientToScreen(wxPoint(5, 5)));
+    REQUIRE(sim.MouseMove(m_text->ClientToScreen(urlPoint)));
+    REQUIRE(sim.MouseClick());
 
-    EventCounter url(m_text, wxEVT_TEXT_URL);
-
-    sim.MouseClick();
     wxYield();
 
-    CPPUNIT_ASSERT_EQUAL(1, url.GetCount());
-#endif
+    CHECK(url.GetCount() >= 1);
 }
+#endif // wxHAS_TEXT_URL_TEST
 
 void TextCtrlTestCase::Style()
 {
 #if !defined(__WXOSX__) && !defined(__WXQT__)
-    delete m_text;
     // We need wxTE_RICH under windows for style support
     CreateText(wxTE_MULTILINE|wxTE_RICH);
 
     // Red text on a white background
     m_text->SetDefaultStyle(wxTextAttr(*wxRED, *wxWHITE));
 
-    CPPUNIT_ASSERT_EQUAL(m_text->GetDefaultStyle().GetTextColour(), *wxRED);
-    CPPUNIT_ASSERT_EQUAL(m_text->GetDefaultStyle().GetBackgroundColour(),
-                         *wxWHITE);
+    CHECK(*wxRED == m_text->GetDefaultStyle().GetTextColour());
+    CHECK(*wxWHITE == m_text->GetDefaultStyle().GetBackgroundColour());
 
     m_text->AppendText("red on white ");
 
     // Red text on a grey background
     m_text->SetDefaultStyle(wxTextAttr(wxNullColour, *wxLIGHT_GREY));
 
-    CPPUNIT_ASSERT_EQUAL(m_text->GetDefaultStyle().GetTextColour(), *wxRED);
-    CPPUNIT_ASSERT_EQUAL(m_text->GetDefaultStyle().GetBackgroundColour(),
-                         *wxLIGHT_GREY);
+    CHECK(*wxRED == m_text->GetDefaultStyle().GetTextColour());
+    CHECK(*wxLIGHT_GREY == m_text->GetDefaultStyle().GetBackgroundColour());
 
     m_text->AppendText("red on grey ");
 
@@ -622,9 +714,8 @@ void TextCtrlTestCase::Style()
     m_text->SetDefaultStyle(wxTextAttr(*wxBLUE));
 
 
-    CPPUNIT_ASSERT_EQUAL(m_text->GetDefaultStyle().GetTextColour(), *wxBLUE);
-    CPPUNIT_ASSERT_EQUAL(m_text->GetDefaultStyle().GetBackgroundColour(),
-                         *wxLIGHT_GREY);
+    CHECK(*wxBLUE == m_text->GetDefaultStyle().GetTextColour());
+    CHECK(*wxLIGHT_GREY == m_text->GetDefaultStyle().GetBackgroundColour());
 
     m_text->AppendText("blue on grey");
 
@@ -656,7 +747,6 @@ void TextCtrlTestCase::FontStyle()
 {
     // We need wxTE_RICH under MSW and wxTE_MULTILINE under GTK for style
     // support so recreate the control with these styles.
-    delete m_text;
     CreateText(wxTE_RICH);
 
     // Check that we get back the same font from GetStyle() after setting it
@@ -682,7 +772,7 @@ void TextCtrlTestCase::FontStyle()
         return;
     }
 
-    CPPUNIT_ASSERT( attrOut.HasFont() );
+    CHECK( attrOut.HasFont() );
 
     wxFont fontOut = attrOut.GetFont();
 #ifdef __WXMSW__
@@ -691,7 +781,7 @@ void TextCtrlTestCase::FontStyle()
     // to prevent the assert below from failing because of it.
     fontOut.SetEncoding(fontIn.GetEncoding());
 #endif
-    CPPUNIT_ASSERT_EQUAL( fontIn, fontOut );
+    CHECK( fontOut == fontIn );
 
 
     // Also check the same for SetStyle().
@@ -701,13 +791,13 @@ void TextCtrlTestCase::FontStyle()
     m_text->SetStyle(0, 6, attrIn);
 
     m_text->GetStyle(4, attrOut);
-    CPPUNIT_ASSERT( attrOut.HasFont() );
+    CHECK( attrOut.HasFont() );
 
     fontOut = attrOut.GetFont();
 #ifdef __WXMSW__
     fontOut.SetEncoding(fontIn.GetEncoding());
 #endif
-    CPPUNIT_ASSERT_EQUAL( fontIn, fontOut );
+    CHECK( fontOut == fontIn );
 }
 
 void TextCtrlTestCase::Lines()
@@ -716,16 +806,16 @@ void TextCtrlTestCase::Lines()
     m_text->Refresh();
     m_text->Update();
 
-    CPPUNIT_ASSERT_EQUAL(3, m_text->GetNumberOfLines());
-    CPPUNIT_ASSERT_EQUAL(5, m_text->GetLineLength(0));
-    CPPUNIT_ASSERT_EQUAL("line2", m_text->GetLineText(1));
-    CPPUNIT_ASSERT_EQUAL(16, m_text->GetLineLength(2));
+    CHECK(m_text->GetNumberOfLines() == 3);
+    CHECK(m_text->GetLineLength(0) == 5);
+    CHECK(m_text->GetLineText(1) == "line2");
+    CHECK(m_text->GetLineLength(2) == 16);
 
     m_text->AppendText("\n\nMore text on line 5");
 
-    CPPUNIT_ASSERT_EQUAL(5, m_text->GetNumberOfLines());
-    CPPUNIT_ASSERT_EQUAL(0, m_text->GetLineLength(3));
-    CPPUNIT_ASSERT_EQUAL("", m_text->GetLineText(3));
+    CHECK(m_text->GetNumberOfLines() == 5);
+    CHECK(m_text->GetLineLength(3) == 0);
+    CHECK(m_text->GetLineText(3) == "");
 
     // Verify that wrapped lines count as (at least) lines (but it can be more
     // if it's wrapped more than once).
@@ -735,18 +825,18 @@ void TextCtrlTestCase::Lines()
     // not physical, lines.
     m_text->AppendText("\n" + wxString(50, '1') + ' ' + wxString(50, '2'));
 #if defined(__WXGTK__) || defined(__WXOSX_COCOA__) || defined(__WXUNIVERSAL__) || defined(__WXQT__)
-    CPPUNIT_ASSERT_EQUAL(6, m_text->GetNumberOfLines());
+    CHECK(m_text->GetNumberOfLines() == 6);
 #else
-    CPPUNIT_ASSERT(m_text->GetNumberOfLines() > 6);
+    CHECK(m_text->GetNumberOfLines() > 6);
 #endif
 }
 
 #if wxUSE_LOG
 void TextCtrlTestCase::LogTextCtrl()
 {
-    CPPUNIT_ASSERT(m_text->IsEmpty());
+    CHECK(m_text->IsEmpty());
 
-    wxLogTextCtrl* logtext = new wxLogTextCtrl(m_text);
+    wxLogTextCtrl* logtext = new wxLogTextCtrl(m_text.get());
 
     wxLog* old = wxLog::SetActiveTarget(logtext);
 
@@ -754,13 +844,12 @@ void TextCtrlTestCase::LogTextCtrl()
 
     delete wxLog::SetActiveTarget(old);
 
-    CPPUNIT_ASSERT(!m_text->IsEmpty());
+    CHECK(!m_text->IsEmpty());
 }
 #endif // wxUSE_LOG
 
 void TextCtrlTestCase::LongText()
 {
-    delete m_text;
     CreateText(wxTE_MULTILINE|wxTE_DONTWRAP);
 
     const int numLines = 1000;
@@ -783,7 +872,7 @@ void TextCtrlTestCase::LongText()
     {
         wxString pattern = wxString::Format(wxT("[%3d] %s"), i, linePattern);
         wxString line = m_text->GetLineText(i);
-        CPPUNIT_ASSERT_EQUAL( line, pattern );
+        CHECK( pattern == line );
     }
 }
 
@@ -804,7 +893,6 @@ void TextCtrlTestCase::PositionToCoordsRich2()
 
 void TextCtrlTestCase::DoPositionToCoordsTestWithStyle(long style)
 {
-    delete m_text;
     CreateText(style|wxTE_MULTILINE);
 
     // Asking for invalid index should fail.
@@ -815,14 +903,14 @@ void TextCtrlTestCase::DoPositionToCoordsTestWithStyle(long style)
     const wxPoint pos0 = m_text->PositionToCoords(0);
     if ( pos0 == wxDefaultPosition )
     {
-#if ( wxHAS_2CHAR_NEWLINES ) || defined(__WXGTK__)
-        CPPUNIT_FAIL( "PositionToCoords() unexpectedly failed." );
+#if defined(wxHAS_2CHAR_NEWLINES) || defined(__WXGTK__)
+        FAIL( "PositionToCoords() unexpectedly failed." );
 #endif
         return;
     }
 
-    CPPUNIT_ASSERT(pos0.x >= 0);
-    CPPUNIT_ASSERT(pos0.y >= 0);
+    CHECK(pos0.x >= 0);
+    CHECK(pos0.y >= 0);
 
 
     m_text->SetValue("Hello");
@@ -830,11 +918,11 @@ void TextCtrlTestCase::DoPositionToCoordsTestWithStyle(long style)
 
     // Position of non-first character should be positive.
     const long posHello4 = m_text->PositionToCoords(4).x;
-    CPPUNIT_ASSERT( posHello4 > 0 );
+    CHECK( posHello4 > 0 );
 
     // Asking for position beyond the last character should succeed and return
     // reasonable result.
-    CPPUNIT_ASSERT( m_text->PositionToCoords(5).x > posHello4 );
+    CHECK( m_text->PositionToCoords(5).x > posHello4 );
 
     // But asking for the next position should fail.
     WX_ASSERT_FAILS_WITH_ASSERT( m_text->PositionToCoords(6) );
@@ -844,8 +932,8 @@ void TextCtrlTestCase::DoPositionToCoordsTestWithStyle(long style)
     // for it.
     m_text->AppendText("\n");
     const wxPoint posLast = m_text->PositionToCoords(m_text->GetLastPosition());
-    CPPUNIT_ASSERT_EQUAL( pos0.x, posLast.x );
-    CPPUNIT_ASSERT( posLast.y > 0 );
+    CHECK( posLast.x == pos0.x );
+    CHECK( posLast.y > 0 );
 
 
     // Add enough contents to the control to make sure it has a scrollbar.
@@ -854,14 +942,11 @@ void TextCtrlTestCase::DoPositionToCoordsTestWithStyle(long style)
     wxYield(); // Let GTK layout the control correctly.
 
     // This shouldn't change anything for the first position coordinates.
-    CPPUNIT_ASSERT_EQUAL( pos0, m_text->PositionToCoords(0) );
+    CHECK( m_text->PositionToCoords(0) == pos0 );
 
     // And the last one must be beyond the window boundary and so not be
     // visible -- but getting its coordinate should still work.
-    CPPUNIT_ASSERT
-    (
-        m_text->PositionToCoords(m_text->GetLastPosition()).y > TEXT_HEIGHT
-    );
+    CHECK(m_text->PositionToCoords(m_text->GetLastPosition()).y > TEXT_HEIGHT );
 
 
     // Now make it scroll to the end and check that the first position now has
@@ -881,11 +966,11 @@ void TextCtrlTestCase::DoPositionToCoordsTestWithStyle(long style)
 
     wxPoint coords = m_text->PositionToCoords(0);
     INFO("First position coords = " << coords);
-    CPPUNIT_ASSERT( coords.y < 0 );
+    CHECK( coords.y < 0 );
 
     coords = m_text->PositionToCoords(pos);
     INFO("Position is " << pos << ", coords = " << coords);
-    CPPUNIT_ASSERT( coords.y <= TEXT_HEIGHT );
+    CHECK( coords.y <= TEXT_HEIGHT );
 }
 
 void TextCtrlTestCase::PositionToXYMultiLine()
@@ -907,10 +992,9 @@ void TextCtrlTestCase::PositionToXYMultiLineRich2()
 
 void TextCtrlTestCase::DoPositionToXYMultiLine(long style)
 {
-    delete m_text;
     CreateText(style|wxTE_MULTILINE|wxTE_DONTWRAP);
 
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
     const bool isRichEdit = (style & (wxTE_RICH | wxTE_RICH2)) != 0;
 #endif
 
@@ -925,17 +1009,17 @@ void TextCtrlTestCase::DoPositionToXYMultiLine(long style)
     XYPos coords_0[numChars_0+1] =
         { { 0, 0 } };
 
-    CPPUNIT_ASSERT_EQUAL( numChars_0, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == numChars_0 );
     for ( long i = 0; i < (long)WXSIZEOF(coords_0); i++ )
     {
         long x, y;
         ok = m_text->PositionToXY(i, &x, &y);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( coords_0[i].x, x );
-        CPPUNIT_ASSERT_EQUAL( coords_0[i].y, y );
+        CHECK( ok == true );
+        CHECK( x == coords_0[i].x );
+        CHECK( y == coords_0[i].y );
     }
     ok = m_text->PositionToXY(WXSIZEOF(coords_0), nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 
     // one line
     text = wxS("1234");
@@ -945,23 +1029,23 @@ void TextCtrlTestCase::DoPositionToXYMultiLine(long style)
     XYPos coords_1[numChars_1+1] =
         { { 0, 0 }, { 1, 0 }, { 2, 0}, { 3, 0 }, { 4, 0 } };
 
-    CPPUNIT_ASSERT_EQUAL( numChars_1, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == numChars_1 );
     for ( long i = 0; i < (long)WXSIZEOF(coords_1); i++ )
     {
         long x, y;
         ok = m_text->PositionToXY(i, &x, &y);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( coords_1[i].x, x );
-        CPPUNIT_ASSERT_EQUAL( coords_1[i].y, y );
+        CHECK( ok == true );
+        CHECK( x == coords_1[i].x );
+        CHECK( y == coords_1[i].y );
     }
     ok = m_text->PositionToXY(WXSIZEOF(coords_1), nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 
     // few lines
     text = wxS("123\nab\nX");
     m_text->SetValue(text);
 
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
     // Take into account that every new line mark occupies
     // two characters, not one.
     const long numChars_msw_2 = 8 + 2;
@@ -980,36 +1064,36 @@ void TextCtrlTestCase::DoPositionToXYMultiLine(long style)
           { 0, 2 }, { 1, 2 } };
 
     const long &ref_numChars_2 =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? numChars_2 : numChars_msw_2;
 #else
         numChars_2;
 #endif
 
     XYPos *ref_coords_2 =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? coords_2 : coords_2_msw;
 #else
         coords_2;
 #endif
 
-    CPPUNIT_ASSERT_EQUAL( ref_numChars_2, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == ref_numChars_2 );
     for ( long i = 0; i < ref_numChars_2+1; i++ )
     {
         long x, y;
         ok = m_text->PositionToXY(i, &x, &y);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( ref_coords_2[i].x, x );
-        CPPUNIT_ASSERT_EQUAL( ref_coords_2[i].y, y );
+        CHECK( ok == true );
+        CHECK( x == ref_coords_2[i].x );
+        CHECK( y == ref_coords_2[i].y );
     }
     ok = m_text->PositionToXY(ref_numChars_2 + 1, nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 
     // only empty lines
     text = wxS("\n\n\n");
     m_text->SetValue(text);
 
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
     // Take into account that every new line mark occupies
     // two characters, not one.
     const long numChars_msw_3 = 3 + 3;
@@ -1030,36 +1114,36 @@ void TextCtrlTestCase::DoPositionToXYMultiLine(long style)
           { 0, 3 } };
 
     const long &ref_numChars_3 =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? numChars_3 : numChars_msw_3;
 #else
         numChars_3;
 #endif
 
     XYPos *ref_coords_3 =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? coords_3 : coords_3_msw;
 #else
         coords_3;
 #endif
 
-    CPPUNIT_ASSERT_EQUAL( ref_numChars_3, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == ref_numChars_3 );
     for ( long i = 0; i < ref_numChars_3+1; i++ )
     {
         long x, y;
         ok = m_text->PositionToXY(i, &x, &y);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( ref_coords_3[i].x, x );
-        CPPUNIT_ASSERT_EQUAL( ref_coords_3[i].y, y );
+        CHECK( ok == true );
+        CHECK( x == ref_coords_3[i].x );
+        CHECK( y == ref_coords_3[i].y );
     }
     ok = m_text->PositionToXY(ref_numChars_3 + 1, nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 
     // mixed empty/non-empty lines
     text = wxS("123\na\n\nX\n\n");
     m_text->SetValue(text);
 
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
     // Take into account that every new line mark occupies
     // two characters, not one.
     const long numChars_msw_4 = 10 + 5;
@@ -1084,30 +1168,30 @@ void TextCtrlTestCase::DoPositionToXYMultiLine(long style)
           { 0, 5 } };
 
     const long &ref_numChars_4 =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? numChars_4 : numChars_msw_4;
 #else
         numChars_4;
 #endif
 
     XYPos *ref_coords_4 =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? coords_4 : coords_4_msw;
 #else
         coords_4;
 #endif
 
-    CPPUNIT_ASSERT_EQUAL( ref_numChars_4, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == ref_numChars_4 );
     for ( long i = 0; i < ref_numChars_4+1; i++ )
     {
         long x, y;
         ok = m_text->PositionToXY(i, &x, &y);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( ref_coords_4[i].x, x );
-        CPPUNIT_ASSERT_EQUAL( ref_coords_4[i].y, y  );
+        CHECK( ok == true );
+        CHECK( x == ref_coords_4[i].x );
+        CHECK( y == ref_coords_4[i].y );
     }
     ok = m_text->PositionToXY(ref_numChars_4 + 1, nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 }
 
 void TextCtrlTestCase::XYToPositionMultiLine()
@@ -1129,10 +1213,9 @@ void TextCtrlTestCase::XYToPositionMultiLineRich2()
 
 void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
 {
-    delete m_text;
     CreateText(style|wxTE_MULTILINE|wxTE_DONTWRAP);
 
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
     const bool isRichEdit = (style & (wxTE_RICH | wxTE_RICH2)) != 0;
 #endif
 
@@ -1141,7 +1224,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
     m_text->Clear();
     const long maxLineLength_0 = 0+1;
     const long numLines_0 = 1;
-    CPPUNIT_ASSERT_EQUAL( numLines_0, m_text->GetNumberOfLines() );
+    CHECK( m_text->GetNumberOfLines() == numLines_0 );
     long pos_0[numLines_0+1][maxLineLength_0+1] =
         { {  0, -1 },
           { -1, -1 } };
@@ -1150,7 +1233,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
         {
             long p = m_text->XYToPosition(x, y);
             INFO("x=" << x << ", y=" << y);
-            CPPUNIT_ASSERT_EQUAL( pos_0[y][x], p );
+            CHECK( p == pos_0[y][x] );
         }
 
     // one line
@@ -1158,7 +1241,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
     m_text->SetValue(text);
     const long maxLineLength_1 = 4+1;
     const long numLines_1 = 1;
-    CPPUNIT_ASSERT_EQUAL( numLines_1, m_text->GetNumberOfLines() );
+    CHECK( m_text->GetNumberOfLines() == numLines_1 );
     long pos_1[numLines_1+1][maxLineLength_1+1] =
         { {  0,  1,  2,  3,  4, -1 },
           { -1, -1, -1, -1, -1, -1 } };
@@ -1167,7 +1250,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
         {
             long p = m_text->XYToPosition(x, y);
             INFO("x=" << x << ", y=" << y);
-            CPPUNIT_ASSERT_EQUAL( pos_1[y][x], p  );
+            CHECK( p == pos_1[y][x] );
         }
 
     // few lines
@@ -1175,8 +1258,8 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
     m_text->SetValue(text);
     const long maxLineLength_2 = 4;
     const long numLines_2 = 3;
-    CPPUNIT_ASSERT_EQUAL( numLines_2, m_text->GetNumberOfLines() );
-#if wxHAS_2CHAR_NEWLINES
+    CHECK( m_text->GetNumberOfLines() == numLines_2 );
+#ifdef wxHAS_2CHAR_NEWLINES
     // Note: New lines are occupied by two characters.
     long pos_2_msw[numLines_2 + 1][maxLineLength_2 + 1] =
         { {  0,  1,  2,  3, -1 },   // New line occupies positions 3, 4
@@ -1191,7 +1274,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
           { -1, -1, -1, -1, -1 } };
 
     long (&ref_pos_2)[numLines_2 + 1][maxLineLength_2 + 1] =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? pos_2 : pos_2_msw;
 #else
         pos_2;
@@ -1202,7 +1285,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
         {
             long p = m_text->XYToPosition(x, y);
             INFO("x=" << x << ", y=" << y);
-            CPPUNIT_ASSERT_EQUAL( ref_pos_2[y][x], p );
+            CHECK( p == ref_pos_2[y][x] );
         }
 
     // only empty lines
@@ -1210,8 +1293,8 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
     m_text->SetValue(text);
     const long maxLineLength_3 = 1;
     const long numLines_3 = 4;
-    CPPUNIT_ASSERT_EQUAL( numLines_3, m_text->GetNumberOfLines() );
-#if wxHAS_2CHAR_NEWLINES
+    CHECK( m_text->GetNumberOfLines() == numLines_3 );
+#ifdef wxHAS_2CHAR_NEWLINES
     // Note: New lines are occupied by two characters.
     long pos_3_msw[numLines_3 + 1][maxLineLength_3 + 1] =
         { {  0, -1 },    // New line occupies positions 0, 1
@@ -1228,7 +1311,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
           { -1, -1 } };
 
     long (&ref_pos_3)[numLines_3 + 1][maxLineLength_3 + 1] =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? pos_3 : pos_3_msw;
 #else
         pos_3;
@@ -1239,7 +1322,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
         {
             long p = m_text->XYToPosition(x, y);
             INFO("x=" << x << ", y=" << y);
-            CPPUNIT_ASSERT_EQUAL( ref_pos_3[y][x], p );
+            CHECK( p == ref_pos_3[y][x] );
         }
 
     // mixed empty/non-empty lines
@@ -1247,8 +1330,8 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
     m_text->SetValue(text);
     const long maxLineLength_4 = 4;
     const long numLines_4 = 6;
-    CPPUNIT_ASSERT_EQUAL( numLines_4, m_text->GetNumberOfLines() );
-#if wxHAS_2CHAR_NEWLINES
+    CHECK( m_text->GetNumberOfLines() == numLines_4 );
+#ifdef wxHAS_2CHAR_NEWLINES
     // Note: New lines are occupied by two characters.
     long pos_4_msw[numLines_4 + 1][maxLineLength_4 + 1] =
         { {  0,  1,  2,  3, -1 },    // New line occupies positions 3, 4
@@ -1269,7 +1352,7 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
           { -1, -1, -1, -1, -1 } };
 
     long (&ref_pos_4)[numLines_4 + 1][maxLineLength_4 + 1] =
-#if wxHAS_2CHAR_NEWLINES
+#ifdef wxHAS_2CHAR_NEWLINES
         isRichEdit ? pos_4 : pos_4_msw;
 #else
         pos_4;
@@ -1280,13 +1363,12 @@ void TextCtrlTestCase::DoXYToPositionMultiLine(long style)
         {
             long p = m_text->XYToPosition(x, y);
             INFO("x=" << x << ", y=" << y);
-            CPPUNIT_ASSERT_EQUAL( ref_pos_4[y][x], p );
+            CHECK( p == ref_pos_4[y][x] );
         }
 }
 
 void TextCtrlTestCase::PositionToXYSingleLine()
 {
-    delete m_text;
     CreateText(wxTE_DONTWRAP);
 
     bool ok;
@@ -1294,102 +1376,101 @@ void TextCtrlTestCase::PositionToXYSingleLine()
     // empty field
     m_text->Clear();
     const long numChars_0 = 0;
-    CPPUNIT_ASSERT_EQUAL( numChars_0, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == numChars_0 );
     for ( long i = 0; i <= numChars_0; i++ )
     {
         long x0, y0;
         ok = m_text->PositionToXY(i, &x0, &y0);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( i, x0 );
-        CPPUNIT_ASSERT_EQUAL( 0, y0 );
+        CHECK( ok == true );
+        CHECK( x0 == i );
+        CHECK( y0 == 0 );
     }
     ok = m_text->PositionToXY(numChars_0+1, nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 
     // pure one line
     text = wxS("1234");
     m_text->SetValue(text);
     const long numChars_1 = text.length();
-    CPPUNIT_ASSERT_EQUAL( numChars_1, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == numChars_1 );
     for ( long i = 0; i <= numChars_1; i++ )
     {
         long x1, y1;
         ok = m_text->PositionToXY(i, &x1, &y1);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( i, x1 );
-        CPPUNIT_ASSERT_EQUAL( 0, y1 );
+        CHECK( ok == true );
+        CHECK( x1 == i );
+        CHECK( y1 == 0 );
     }
     ok = m_text->PositionToXY(numChars_1+1, nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 
     // with new line characters
     text = wxS("123\nab\nX");
     m_text->SetValue(text);
     const long numChars_2 = text.length();
-    CPPUNIT_ASSERT_EQUAL( numChars_2, m_text->GetLastPosition() );
+    CHECK( m_text->GetLastPosition() == numChars_2 );
     for ( long i = 0; i <= numChars_2; i++ )
     {
         long x2, y2;
         ok = m_text->PositionToXY(i, &x2, &y2);
-        CPPUNIT_ASSERT_EQUAL( true, ok );
-        CPPUNIT_ASSERT_EQUAL( i, x2 );
-        CPPUNIT_ASSERT_EQUAL( 0, y2 );
+        CHECK( ok == true );
+        CHECK( x2 == i );
+        CHECK( y2 == 0 );
     }
     ok = m_text->PositionToXY(numChars_2+1, nullptr, nullptr);
-    CPPUNIT_ASSERT_EQUAL( false, ok );
+    CHECK( ok == false );
 }
 
 void TextCtrlTestCase::XYToPositionSingleLine()
 {
-    delete m_text;
     CreateText(wxTE_DONTWRAP);
 
     wxString text;
     // empty field
     m_text->Clear();
-    CPPUNIT_ASSERT_EQUAL( 1, m_text->GetNumberOfLines() );
+    CHECK( m_text->GetNumberOfLines() == 1 );
     for( long x = 0; x < m_text->GetLastPosition()+2; x++ )
     {
         long p0 = m_text->XYToPosition(x, 0);
         if ( x <= m_text->GetLastPosition() )
-            CPPUNIT_ASSERT_EQUAL( x, p0 );
+            CHECK( p0 == x );
         else
-            CPPUNIT_ASSERT_EQUAL( -1, p0 );
+            CHECK( p0 == -1 );
 
         p0 = m_text->XYToPosition(x, 1);
-        CPPUNIT_ASSERT_EQUAL( -1, p0 );
+        CHECK( p0 == -1 );
     }
 
     // pure one line
     text = wxS("1234");
     m_text->SetValue(text);
-    CPPUNIT_ASSERT_EQUAL( 1, m_text->GetNumberOfLines() );
+    CHECK( m_text->GetNumberOfLines() == 1 );
     for( long x = 0; x < m_text->GetLastPosition()+2; x++ )
     {
         long p1 = m_text->XYToPosition(x, 0);
         if ( x <= m_text->GetLastPosition() )
-            CPPUNIT_ASSERT_EQUAL( x, p1 );
+            CHECK( p1 == x );
         else
-            CPPUNIT_ASSERT_EQUAL( -1, p1 );
+            CHECK( p1 == -1 );
 
         p1 = m_text->XYToPosition(x, 1);
-        CPPUNIT_ASSERT_EQUAL( -1, p1 );
+        CHECK( p1 == -1 );
     }
 
     // with new line characters
     text = wxS("123\nab\nX");
     m_text->SetValue(text);
-    CPPUNIT_ASSERT_EQUAL( 1, m_text->GetNumberOfLines() );
+    CHECK( m_text->GetNumberOfLines() == 1 );
     for( long x = 0; x < m_text->GetLastPosition()+2; x++ )
     {
         long p2 = m_text->XYToPosition(x, 0);
         if ( x <= m_text->GetLastPosition() )
-            CPPUNIT_ASSERT_EQUAL( x, p2 );
+            CHECK( p2 == x );
         else
-            CPPUNIT_ASSERT_EQUAL( -1, p2 );
+            CHECK( p2 == -1 );
 
         p2 = m_text->XYToPosition(x, 1);
-        CPPUNIT_ASSERT_EQUAL( -1, p2 );
+        CHECK( p2 == -1 );
     }
 }
 
@@ -1411,9 +1492,7 @@ TEST_CASE("wxTextCtrl::ProcessEnter", "[wxTextCtrl][enter]")
         }
 
         virtual TextLikeControlCreator* CloneAsMultiLine() const override
-        {
-            return new TextCtrlCreator(wxTE_MULTILINE);
-        }
+        { return new TextCtrlCreator(wxTE_MULTILINE); }
 
     private:
         int m_styleToAdd;
@@ -1428,10 +1507,10 @@ TEST_CASE("wxTextCtrl::GetBestSize", "[wxTextCtrl][best-size]")
     {
         wxSize operator()(const wxString& text) const
         {
-            std::unique_ptr<wxTextCtrl>
-                t(new wxTextCtrl(wxTheApp->GetTopWindow(), wxID_ANY, text,
-                                 wxDefaultPosition, wxDefaultSize,
-                                 wxTE_MULTILINE));
+            auto t = make_unique<wxTextCtrl>(wxTheApp->GetTopWindow(),
+                                             wxID_ANY, text,
+                                             wxDefaultPosition, wxDefaultSize,
+                                             wxTE_MULTILINE);
             return t->GetBestSize();
         }
     } getBestSizeFor;
@@ -1497,9 +1576,9 @@ TEST_CASE("wxTextCtrl::LongPaste", "[wxTextCtrl][clipboard][paste]")
         return;
     }
 
-    std::unique_ptr<wxTextCtrl>
-        text(new wxTextCtrl(wxTheApp->GetTopWindow(), wxID_ANY, wxString(),
-                            wxDefaultPosition, wxDefaultSize, style));
+    auto text = make_unique<wxTextCtrl>(wxTheApp->GetTopWindow(), wxID_ANY,
+                                        wxString(), wxDefaultPosition,
+                                        wxDefaultSize, style);
 
     // This could actually be much higher, but it makes the test proportionally
     // slower, so use a relatively small (but still requiring more space than
@@ -1508,6 +1587,11 @@ TEST_CASE("wxTextCtrl::LongPaste", "[wxTextCtrl][clipboard][paste]")
 
     {
         wxClipboardLocker lock;
+
+        // Check this explicitly because if we failed to open the clipboard,
+        // e.g. because another application is using it, nothing would be
+        // pasted below and the test would fail in a rather confusing way.
+        REQUIRE( wxTheClipboard->IsOpened() );
 
         // Build a longish string.
         wxString s;
@@ -1519,8 +1603,14 @@ TEST_CASE("wxTextCtrl::LongPaste", "[wxTextCtrl][clipboard][paste]")
 
         s += "THE END";
 
-        wxTheClipboard->AddData(new wxTextDataObject(s));
+        REQUIRE( wxTheClipboard->AddData(new wxTextDataObject(s)) );
     }
+
+    // Similarly, check that the text really is on the clipboard before trying
+    // to paste it (note that only one of the formats may be available under
+    // some platforms, so accept either of them).
+    REQUIRE( (wxTheClipboard->IsSupported(wxDF_TEXT) ||
+                wxTheClipboard->IsSupported(wxDF_UNICODETEXT)) );
 
     text->ChangeValue("THE BEGINNING\n");
     text->SetInsertionPointEnd();
@@ -1540,7 +1630,7 @@ TEST_CASE("wxTextCtrl::EventsOnCreate", "[wxTextCtrl][event]")
 
     EventCounter updated(parent, wxEVT_TEXT);
 
-    std::unique_ptr<wxTextCtrl> text(new wxTextCtrl(parent, wxID_ANY, "Hello"));
+    auto text = make_unique<wxTextCtrl>(parent, wxID_ANY, "Hello");
 
     // Creating the control shouldn't result in any wxEVT_TEXT events.
     CHECK( updated.GetCount() == 0 );
@@ -1552,12 +1642,50 @@ TEST_CASE("wxTextCtrl::EventsOnCreate", "[wxTextCtrl][event]")
     CHECK( updated.GetCount() == 1 );
 }
 
+TEST_CASE("wxTextCtrl::SetValueWhileFrozen", "[wxTextCtrl][freeze]")
+{
+    auto text = make_unique<wxTextCtrl>(wxTheApp->GetTopWindow(), wxID_ANY,
+                                        "", wxDefaultPosition, wxDefaultSize,
+                                        wxTE_MULTILINE);
+
+    text->SetValue("line one\nline two");
+    text->SetInsertionPointEnd();
+
+    // Modifying the control while frozen used to result in a crash in wxGTK
+    // when the selection was changed after thawing, see #27324.
+    text->Freeze();
+    text->SetValue("abc");
+    text->Thaw();
+
+    text->SelectAll();
+
+    long from = -1,
+         to = -1;
+    text->GetSelection(&from, &to);
+    CHECK( from == 0 );
+    CHECK( to == 3 );
+}
+
+#ifdef __WXMSW__
+TEST_CASE("wxTextCtrl::EnableFocusFromKeyboard", "[wxTextCtrl][focus]")
+{
+    auto text = make_unique<wxTextCtrl>(wxTheApp->GetTopWindow(), wxID_ANY,
+                                        "Hello", wxDefaultPosition,
+                                        wxDefaultSize, wxTE_READONLY);
+
+    CHECK( !text->AcceptsFocusFromKeyboard() );
+
+    text->EnableFocusFromKeyboard();
+    CHECK( text->AcceptsFocusFromKeyboard() );
+}
+#endif // __WXMSW__
+
 #ifdef __WXGTK3__
 TEST_CASE("wxTextCtrl::GTKSetPangoMarkup", "[wxTextCtrl][pango]")
 {
     wxWindow* const parent = wxTheApp->GetTopWindow();
 
-    std::unique_ptr<wxTextCtrl> text(new wxTextCtrl(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE));
+    auto text = make_unique<wxTextCtrl>(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_MULTILINE);
     text->SetValue("Bogus content to be replaced");
     text->GTKSetPangoMarkup(R"(Welcome to <span background="#D3D3D3" strikethrough="true">wxWidgets</span> 3.3!)");
 
@@ -1570,7 +1698,7 @@ TEST_CASE("wxTextCtrl::Get/SetRTFValue", "[wxTextCtrl][rtf]")
 {
     wxWindow* const parent = wxTheApp->GetTopWindow();
 
-    std::unique_ptr<wxTextCtrl> text(new wxTextCtrl(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_RICH2 | wxTE_MULTILINE));
+    auto text = make_unique<wxTextCtrl>(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_RICH2 | wxTE_MULTILINE);
 
     text->SetRTFValue(R"({\rtf1\ansi\ansicpg1252\deff0\nouicompat\deflang1033{\fonttbl{\f0\fnil\fcharset0 Calibri;}}
 {\colortbl ;\red192\green80\blue77;}
@@ -1595,7 +1723,7 @@ TEST_CASE("wxTextCtrl::SearchText", "[wxTextCtrl][search]")
 {
     wxWindow* const parent = wxTheApp->GetTopWindow();
 
-    std::unique_ptr<wxTextCtrl> text(new wxTextCtrl(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_RICH2 | wxTE_MULTILINE));
+    auto text = make_unique<wxTextCtrl>(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_RICH2 | wxTE_MULTILINE);
 
     text->SetValue(R"(Allows more than 30Kb of text
 (on all Windows versions)
@@ -1728,10 +1856,10 @@ TEST_CASE("wxTextCtrl::InitialCanUndo", "[wxTextCtrl][undo]")
     INFO("wxTextCtrl with style " << style);
 
     wxWindow* const parent = wxTheApp->GetTopWindow();
-    std::unique_ptr<wxTextCtrl> text(new wxTextCtrl(parent, wxID_ANY, "",
-                                                wxDefaultPosition,
-                                                wxDefaultSize,
-                                                style));
+    auto text = make_unique<wxTextCtrl>(parent, wxID_ANY, "",
+                                        wxDefaultPosition,
+                                        wxDefaultSize,
+                                        style);
 
     CHECK( !text->CanUndo() );
 }
@@ -1751,11 +1879,11 @@ TEST_CASE("wxTextCtrl::EmptyUndoBuffer", "[wxTextCtrl][undo]")
         return;
     }
 
-    std::unique_ptr<wxTextCtrl> text(new wxTextCtrl(wxTheApp->GetTopWindow(),
-                                                wxID_ANY, "",
-                                                wxDefaultPosition,
-                                                wxDefaultSize,
-                                                wxTE_MULTILINE | wxTE_RICH2));
+    auto text = make_unique<wxTextCtrl>(wxTheApp->GetTopWindow(),
+                                        wxID_ANY, "",
+                                        wxDefaultPosition,
+                                        wxDefaultSize,
+                                        wxTE_MULTILINE | wxTE_RICH2);
 
     text->AppendText("foo");
 
@@ -1792,7 +1920,7 @@ TEST_CASE("wxTextCtrl::RichWithHint", "[wxTextCtrl][hint][rich]")
         richStyle = wxTE_RICH2;
     }
 
-    auto text = std::make_unique<wxTextCtrl>
+    auto text = make_unique<wxTextCtrl>
                 (
                     wxTheApp->GetTopWindow(), wxID_ANY, "",
                     wxDefaultPosition, wxSize(400, 200),

@@ -277,6 +277,8 @@ static void wxDeleteContext(const void* context)
     delete watcherContext;
 }
 
+wxIMPLEMENT_CLASS(wxFsEventsFileSystemWatcher, wxEvtHandler);
+
 struct wxFsEventsFileSystemWatcher::PrivateData
 {
     // map of path => FSEventStreamRef
@@ -298,6 +300,9 @@ wxFsEventsFileSystemWatcher::wxFsEventsFileSystemWatcher(const wxFileName& path,
 
 wxFsEventsFileSystemWatcher::~wxFsEventsFileSystemWatcher()
 {
+    // Remove all watches to ensure this object is not used any more.
+    RemoveAll();
+
     delete m_pImpl;
 }
 

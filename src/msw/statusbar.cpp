@@ -40,9 +40,7 @@
 #include "wx/tooltip.h"
 #include <windowsx.h>
 
-#if wxUSE_UXTHEME
-    #include "wx/msw/uxtheme.h"
-#endif
+#include "wx/msw/uxtheme.h"
 
 // ----------------------------------------------------------------------------
 // constants
@@ -134,6 +132,8 @@ bool wxStatusBar::Create(wxWindow *parent,
     // know that we're its status bar yet so laying it out right now wouldn't
     // work correctly, we need to wait until we return to the main loop
     PostSizeEventToParent();
+
+    Bind(wxEVT_DPI_CHANGED, &wxStatusBar::OnDPIChanged, this);
 
     return true;
 }
@@ -368,14 +368,12 @@ const wxStatusBar::MSWMetrics& wxStatusBar::MSWGetMetrics()
         // into account to make sure the text drawn by user fits inside the
         // pane. Notice that it's not the value returned by SB_GETBORDERS
         // which, at least on this Windows 2003 system, returns {0, 2, 2}
-#if wxUSE_UXTHEME
         if ( wxUxThemeIsActive() )
         {
             s_metrics.gripWidth = 20;
             s_metrics.textMargin = 8;
         }
         else // classic/unthemed look
-#endif // wxUSE_UXTHEME
         {
             s_metrics.gripWidth = 18;
             s_metrics.textMargin = 4;
@@ -418,7 +416,6 @@ bool wxStatusBar::GetFieldRect(int i, wxRect& rect) const
         wxLogLastError("SendMessage(SB_GETRECT)");
     }
 
-#if wxUSE_UXTHEME
     wxUxThemeHandle theme(const_cast<wxStatusBar*>(this), L"Status");
     if ( theme )
     {
@@ -433,7 +430,6 @@ bool wxStatusBar::GetFieldRect(int i, wxRect& rect) const
                                                               1 /* SP_PANE */, 0,
                                                               &r, &r);
     }
-#endif
 
     wxCopyRECTToRect(r, rect);
 
@@ -544,6 +540,38 @@ void wxStatusBar::SetStatusStyles(int n, const int styles[])
     }
 }
 
+// Fill a rectangle with the given colour while forcing the alpha channel to
+// opaque (0xFF).
+//
+// uxtheme draws the ExplorerStatusBar borders / field backgrounds with BGRA
+// pixels that have A = 0 (fully transparent).  A normal FillRect (or solid
+// brush) therefore has no visible effect.  We must explicitly set the alpha
+// channel; the StretchDIBits + SRCPAINT trick below is a lightweight
+// equivalent of BufferedPaintMakeOpaque().
+static void FillAlphaAndClip(HDC hdc,  COLORREF clr, wxRect rect)
+{
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 1;
+    bi.bmiHeader.biHeight = 1;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    RGBQUAD bitmapBits = { GetBValue(clr), GetGValue(clr), GetRValue(clr), 0xFF};
+
+    ::StretchDIBits(hdc,
+                    rect.GetLeft(), rect.GetTop(),
+                    rect.GetWidth(), rect.GetHeight(),
+                    0, 0, 1, 1,
+                    &bitmapBits, &bi,
+                    DIB_RGB_COLORS,
+                    SRCPAINT);
+
+    ::ExcludeClipRect(hdc,
+                      rect.GetLeft(), rect.GetTop(),
+                      rect.GetRight(), rect.GetBottom());
+}
+
 WXLRESULT
 wxStatusBar::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
 {
@@ -598,7 +626,6 @@ wxStatusBar::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
         }
     }
 
-#if wxUSE_UXTHEME
     // We need to paint the size grip ourselves in dark mode as the default one
     // is simply invisible.
     if ( nMsg == WM_PAINT &&
@@ -616,7 +643,9 @@ wxStatusBar::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
             {
                 wxBitmap bmp(bmpOrig);
                 wxMemoryDC dc(bmp);
-
+                 // We need to set the layout direction of the DC to match the window's layout direction,
+                 //otherwise the grip will be drawn in the wrong corner in RTL.
+                dc.SetLayoutDirection(this->GetLayoutDirection());
                 // Note that we must _not_ open theme data for this window: it
                 // uses "ExplorerStatusBar" theme which doesn't draw SP_GRIPPER
                 // correctly (which is why we have to draw it ourselves).
@@ -629,19 +658,52 @@ wxStatusBar::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
                 const wxSize sizeGrip = theme.GetDrawSize(SP_GRIPPER);
 
                 // Draw the grip in the lower right corner of the window.
-                //
-                // TODO-RTL: Is this correct for RTL layout?
                 wxRect rect(sizeGrip);
                 rect.x = rectTotal.width - sizeGrip.x;
                 rect.y = rectTotal.height - sizeGrip.y;
 
                 theme.DrawBackground(dc.GetHDC(), rect, SP_GRIPPER);
 
+                wxColour col = GetDefaultAttributes().colBg;
+                if ( col.IsOk() )
+                {
+                    HDC hdc = GetHdcOf(dc);
+
+                    // We intentionally don't pass "this" to GetMetric() to
+                    // avoid scaling the edge by DPI as Windows doesn't do it
+                    // for small gaps like this.
+                    const int edge = wxSystemSettings::GetMetric(wxSYS_EDGE_X);
+
+                    wxRect rectField;
+                    const int count = GetFieldsCount();
+                    for ( int i = 0; i < count; i++ )
+                    {
+                        GetFieldRect(i, rectField);
+
+                        rectField.Inflate(0, edge);
+                        rectField.width += edge;
+
+                        // Draw field background without affecting the text.
+                        FillAlphaAndClip(hdc, col.GetPixel(), rectField);
+                    }
+
+                    // Draw grip background without affecting the glyphs.
+                    rect.x = rectField.GetRight();
+                    rect.width = rectTotal.width - rect.x + 1;
+                    rect.y = rectField.y;
+                    rect.height = rectTotal.height - rect.y + 1;
+                    FillAlphaAndClip(hdc, col.GetPixel(), rect);
+
+                    // Fill status bar borders and field separators with fixed
+                    // border color.
+                    COLORREF backColor = col.ChangeLightness(109).GetPixel();
+                    FillAlphaAndClip(hdc, backColor, rectTotal);
+                }
+
                 return bmp;
             }
         );
     }
-#endif // wxUSE_UXTHEME
 
     return wxStatusBarBase::MSWWindowProc(nMsg, wParam, lParam);
 }
@@ -672,7 +734,7 @@ bool wxStatusBar::MSWOnNotify(int WXUNUSED(idCtrl), WXLPARAM lParam, WXLPARAM* W
 }
 #endif // wxUSE_TOOLTIPS
 
-bool wxStatusBar::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+void wxStatusBar::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
 {
     // This is not documented anywhere but seems to work (except for the size
     // grip which we draw ourselves in our WM_PAINT handler).
@@ -680,8 +742,6 @@ bool wxStatusBar::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
     // Note that we should _not_ set the theme name to "Explorer", this ID only
     // works if we do _not_ do it.
     support.themeId = L"ExplorerStatusBar";
-
-    return true;
 }
 
 wxVisualAttributes wxStatusBar::GetDefaultAttributes() const

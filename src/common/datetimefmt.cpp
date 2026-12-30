@@ -62,6 +62,7 @@
 // ----------------------------------------------------------------------------
 
 extern void wxInitTm(struct tm& tm);
+extern long wxGetLocalUTCOffset(const wxDateTime& dt);
 extern const tm* wxTryGetTm(tm& tmstruct, time_t t, const wxDateTime::TimeZone& tz);
 
 extern wxString wxCallStrftime(const wxString& format, const tm* tm);
@@ -405,8 +406,17 @@ wxString wxDateTime::Format(const wxString& formatp, const TimeZone& tz) const
             continue;
         }
 
+        // advance to the format specifier following the '%': a trailing '%'
+        // is not a valid format, so output it verbatim and stop here instead
+        // of letting the loop's own ++p move the iterator past the end
+        if ( ++p == format.end() )
+        {
+            res += wxT('%');
+            break;
+        }
+
         // set the default format
-        switch ( (*++p).GetValue() )
+        switch ( (*p).GetValue() )
         {
             case wxT('Y'):               // year has 4 digits
             case wxT('G'):               // (and ISO week year too)
@@ -674,12 +684,12 @@ wxString wxDateTime::Format(const wxString& formatp, const TimeZone& tz) const
                     {
                         int ofs = tz.GetOffset();
 
-                        // The time zone offset does not include the DST, but
-                        // we do need to take it into account when showing the
-                        // time in the local time zone to the user.
-                        if ( ofs == -wxGetTimeZone() && IsDST() == 1 )
+                        // The local time zone offset does not include the
+                        // DST, but we do need to take it into account when
+                        // showing the time in the local time zone to the user.
+                        if ( tz.IsLocal() )
                         {
-                            ofs += DST_OFFSET;
+                            ofs = wxGetLocalUTCOffset(*this);
                         }
 
                         if ( ofs < 0 )
@@ -747,9 +757,37 @@ wxString wxDateTime::Format(const wxString& formatp, const TimeZone& tz) const
     return res;
 }
 
+wxString wxDateTime::FormatISOWithTZ(const TimeZone& tz, char sep) const
+{
+    wxString res = Format(wxS("%Y-%m-%d"), tz) + sep + Format(wxS("%H:%M:%S"), tz);
+
+    // As in Format(), we need to take DST into account for the local time.
+    long ofs = tz.IsLocal() ? wxGetLocalUTCOffset(*this) : tz.GetOffset();
+
+    // We can't use "%z" here because the standard requires using the colon in
+    // the time zone offset if it is used in the time itself.
+    ofs /= SEC_PER_MIN;
+    if ( ofs == 0 )
+    {
+        res += 'Z';
+    }
+    else
+    {
+        const char sign = ofs < 0 ? '-' : '+';
+        if ( ofs < 0 )
+            ofs = -ofs;
+
+        res += wxString::Format(wxS("%c%02ld:%02ld"),
+                                sign, ofs / MIN_PER_HOUR, ofs % MIN_PER_HOUR);
+    }
+
+    return res;
+}
+
 bool
 wxDateTime::ParseRFC822TimeZone(wxString::const_iterator *iterator,
-                                const wxString::const_iterator &pEnd)
+                                const wxString::const_iterator &pEnd,
+                                int* offsetInMinutes)
 {
     wxString::const_iterator& p = *iterator;
     int offset = 0; // just to suppress warnings
@@ -841,13 +879,7 @@ wxDateTime::ParseRFC822TimeZone(wxString::const_iterator *iterator,
         offset *= MIN_PER_HOUR;
     }
 
-    // As always, dealing with the time zone is the most interesting part: we
-    // can't just use MakeFromTimeZone() here because it wouldn't handle the
-    // DST correctly because the TZ specified in the string is DST-invariant
-    // and so we have to manually shift to the UTC first and then convert to
-    // the local TZ.
-    *this -= wxTimeSpan::Minutes(offset);
-    MakeFromUTC();
+    *offsetInMinutes = offset;
 
     return true;
 }
@@ -1005,13 +1037,17 @@ wxDateTime::ParseRfc822Date(const wxString& originalDate, wxString::const_iterat
     if ( *p++ != ' ' )
         return false;
 
-    // the spec was correct, construct the date from the values we found
-    Set(day, mon, year, hour, min, sec);
-
     // 7. now the interesting part: the timezone
-
-    if ( !ParseRFC822TimeZone(&p, pEnd) )
+    int offset;
+    if ( !ParseRFC822TimeZone(&p, pEnd, &offset) )
         return false;
+
+    // the spec was correct, construct the date from the values we found: do it
+    // in UTC, as the local time zone, and its DST, are irrelevant here
+    if ( !SetUTCIfValid(day, mon, year, hour, min, sec, 0 /* ms */) )
+        return false;
+
+    *this -= wxTimeSpan::Minutes(offset);
 
     if ( end )
         *end = originalDate.begin() + (p - date.begin());
@@ -1356,9 +1392,9 @@ wxDateTime::ParseFormat(const wxString& date,
 
             case wxT('r'):       // time as %I:%M:%S %p
                 {
-                    wxDateTime dt;
-                    if ( !dt.ParseFormat(wxString(input, end),
-                                         wxS("%I:%M:%S %p"), &input) )
+                    const wxDateTime
+                        dt = ParseFormatAt(input, end, wxS("%I:%M:%S %p"));
+                    if ( !dt.IsValid() )
                         return false;
 
                     haveHour = haveMin = haveSec = true;
@@ -1645,6 +1681,7 @@ wxDateTime::ParseFormat(const wxString& date,
     }
 
     // format matched, try to construct a date from what we have now
+    bool usingFallbackDate = false;
     Tm tmDef;
     if ( dateDef.IsValid() )
     {
@@ -1660,6 +1697,7 @@ wxDateTime::ParseFormat(const wxString& date,
     {
         // no default and this date is invalid - fall back to Today()
         tmDef = Today().GetTm();
+        usingFallbackDate = true;
     }
 
     Tm tm = tmDef;
@@ -1695,6 +1733,20 @@ wxDateTime::ParseFormat(const wxString& date,
         tm.mon = tm2.mon;
         tm.mday = tm2.mday;
     }
+    else
+    {
+        // The default day can become invalid after replacing the month or
+        // year above. Only adjust the implicit Today() fallback, as an
+        // explicitly provided default date should be preserved or rejected.
+        const wxDateTime_t maxMDay = GetNumberOfDays(tm.mon, tm.year);
+        if ( tm.mday > maxMDay )
+        {
+            if ( !usingFallbackDate )
+                return false;
+
+            tm.mday = maxMDay;
+        }
+    }
 
     // deal with AM/PM
     if ( haveHour && hourIsIn12hFormat && isPM )
@@ -1723,14 +1775,31 @@ wxDateTime::ParseFormat(const wxString& date,
     if ( haveMsec )
         tm.msec = msec;
 
-    Set(tm);
-
     if ( haveTimeZone )
-        MakeFromTimezone(timeZone);
+    {
+        // don't use the local time here, not all times exist in it
+        if ( !SetUTCIfValid(tm.mday, (Month)tm.mon, tm.year,
+                            tm.hour, tm.min, tm.sec, tm.msec) )
+            return false;
 
-    // finally check that the week day is consistent -- if we had it
-    if ( haveWDay && GetWeekDay() != wday )
-        return false;
+        *this -= wxTimeSpan::Seconds(timeZone);
+    }
+    else
+    {
+        if ( !SetIfValid(tm.mday, (Month)tm.mon, tm.year,
+                         tm.hour, tm.min, tm.sec, tm.msec) )
+            return false;
+    }
+
+    // finally check that the week day is consistent -- if we had it: note that
+    // it is the week day in the time zone specified in the string, if any, and
+    // it may be different from the local one
+    if ( haveWDay )
+    {
+        const TimeZone tz = haveTimeZone ? TimeZone(timeZone) : TimeZone(Local);
+        if ( GetWeekDay(tz) != wday )
+            return false;
+    }
 
     *endParse = input;
 
@@ -1811,21 +1880,37 @@ wxDateTime::ParseDateTime(const wxString& date, wxString::const_iterator *end)
         endBoth = endTime + (endDate - datestr.begin());
     }
 
-    Set(dtDate.GetDay(), dtDate.GetMonth(), dtDate.GetYear(),
-        dtTime.GetHour(), dtTime.GetMinute(), dtTime.GetSecond(),
-        dtTime.GetMillisecond());
-
     // let's see if there is a time zone specified
     // after date and/or time
+    bool haveTimeZone = false;
+    int offset = 0;
     if ( endBoth != date.end() && *endBoth == ' ' )
     {
         wxString::const_iterator tz = endBoth + 1;
         if ( tz != date.end() &&
-             ParseRFC822TimeZone(&tz, date.end())
+             ParseRFC822TimeZone(&tz, date.end(), &offset)
            )
         {
+            haveTimeZone = true;
             endBoth = tz;
         }
+    }
+
+    const Tm tmDate = dtDate.GetTm();
+    const Tm tmTime = dtTime.GetTm();
+    if ( haveTimeZone )
+    {
+        // as above, avoid using the local time if we have an explicit time zone
+        if ( !SetUTCIfValid(tmDate.mday, tmDate.mon, tmDate.year,
+                            tmTime.hour, tmTime.min, tmTime.sec, tmTime.msec) )
+            return false;
+
+        *this -= wxTimeSpan::Minutes(offset);
+    }
+    else
+    {
+        Set(tmDate.mday, tmDate.mon, tmDate.year,
+            tmTime.hour, tmTime.min, tmTime.sec, tmTime.msec);
     }
 
     *end = endBoth;
@@ -1882,9 +1967,9 @@ wxDateTime::ParseDate(const wxString& date, wxString::const_iterator *end)
     };
 
     const size_t lenRest = pEnd - p;
-    for ( size_t n = 0; n < WXSIZEOF(literalDates); n++ )
+    for ( const auto& ld : literalDates )
     {
-        const wxString dateStr = wxGetTranslation(literalDates[n].str);
+        const wxString dateStr = wxGetTranslation(ld.str);
         size_t len = dateStr.length();
 
         if ( len > lenRest )
@@ -1897,7 +1982,7 @@ wxDateTime::ParseDate(const wxString& date, wxString::const_iterator *end)
 
             p = pEndStr;
 
-            int dayDiffFromToday = literalDates[n].dayDiffFromToday;
+            int dayDiffFromToday = ld.dayDiffFromToday;
             *this = Today();
             if ( dayDiffFromToday )
             {
@@ -2254,12 +2339,12 @@ wxDateTime::ParseTime(const wxString& time, wxString::const_iterator *end)
         // anything else?
     };
 
-    for ( size_t n = 0; n < WXSIZEOF(stdTimes); n++ )
+    for ( const auto& st : stdTimes )
     {
-        const wxString timeString = wxGetTranslation(stdTimes[n].name);
+        const wxString timeString = wxGetTranslation(st.name);
         if ( timeString.CmpNoCase(wxString(time, timeString.length())) == 0 )
         {
-            Set(stdTimes[n].hour, 0, 0);
+            Set(st.hour, 0, 0);
 
             if ( end )
                 *end = time.begin() + timeString.length();
@@ -2284,9 +2369,9 @@ wxDateTime::ParseTime(const wxString& time, wxString::const_iterator *end)
         // TODO: parse timezones
     };
 
-    for ( size_t nFmt = 0; nFmt < WXSIZEOF(timeFormats); nFmt++ )
+    for ( const auto* fmt : timeFormats )
     {
-        if ( ParseFormat(time, timeFormats[nFmt], end) )
+        if ( ParseFormat(time, fmt, end) )
             return true;
     }
 

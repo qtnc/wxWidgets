@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install codespell
         run: |
@@ -36,13 +36,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check for trailing whitespace and TABs
+        env:
+          # Branch the changes are compared with: the target branch for pull
+          # requests or the branch being pushed to otherwise.
+          wxBASE_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: |
-            git fetch --depth=1 origin master
+            git fetch --depth=1 origin "$wxBASE_BRANCH"
             git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol,tab-in-indent \
-                diff --check origin/master \
+                diff --check "origin/$wxBASE_BRANCH" \
                 ':!.gitmodules' \
                 ':!Makefile.in' \
                 ':!config.guess' \
@@ -59,6 +63,7 @@ jobs:
                 ':!build/vcxproj-clone' \
                 ':!docs/doxygen/doxygen-awesome-css/*' \
                 ':!misc/languages/data/unicode/*.xml' \
+                ':!misc/unictabl/mappings/*.TXT' \
                 ':!samples/widgets/widgets.bkl' \
                 ':!tests/test.bkl' \
                 ':!**/*akefile*' \
@@ -75,7 +80,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install dos2unix
         run: |
@@ -91,12 +96,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check for obsolete macros use
+        env:
+          wxBASE_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: |
-            git fetch --depth=1 origin master
-            if git diff origin/master \
+            git fetch --depth=1 origin "$wxBASE_BRANCH"
+            if git diff "origin/$wxBASE_BRANCH" \
                ':**.h' ':**.cpp' \
                | grep -E '^\+.*(wxOVERRIDE|wxNOEXCEPT|wxMEMBER_DELETE|__WXFUNCTION__|[^"_@A-Za-z0-9]NULL([- ,;()+*/%&=!?]|$))'; then
               echo "::error ::Please use C++11 equivalents of the deprecated macros in the new code."
@@ -109,7 +116,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check that all headers are listed in tests/allheaders.h
         run: |

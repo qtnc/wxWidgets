@@ -13,7 +13,7 @@ dnl ---------------------------------------------------------------------------
 dnl initialization
 dnl ---------------------------------------------------------------------------
 
-AC_INIT([wxWidgets], [3.3.3], [wx-dev@googlegroups.com])
+AC_INIT([wxWidgets], [3.9.0], [wx-dev@googlegroups.com])
 
 dnl the file passed to AC_CONFIG_SRCDIR should be specific to our package
 AC_CONFIG_SRCDIR([wx-config.in])
@@ -38,8 +38,8 @@ dnl
 dnl wx_release_number += 1
 
 wx_major_version_number=3
-wx_minor_version_number=3
-wx_release_number=3
+wx_minor_version_number=9
+wx_release_number=0
 wx_subrelease_number=0
 
 WX_RELEASE=$wx_major_version_number.$wx_minor_version_number
@@ -153,6 +153,11 @@ case "${host}" in
     dnl many standard declarations in HP-UX headers are only included if either
     dnl _HPUX_SOURCE is defined, see stdsyms(5)
     CPPFLAGS="-D_HPUX_SOURCE $CPPFLAGS"
+  ;;
+  *-*-android* )
+    USE_LINUX=1
+    AC_DEFINE(__LINUX__)
+    LIBS="-llog $LIBS"
   ;;
   *-*-linux* )
     USE_LINUX=1
@@ -539,9 +544,10 @@ WX_ARG_WITHOUT(gtkprint,   [  --without-gtkprint      don't use GTK printing sup
 WX_ARG_WITHOUT(wayland,    [  --without-wayland       don't use Wayland-specific code], wxUSE_WAYLAND)
 WX_ARG_WITH(gnomevfs,      [  --with-gnomevfs         use GNOME VFS for associating MIME types], wxUSE_LIBGNOMEVFS)
 WX_ARG_WITH(libnotify,     [  --with-libnotify        use libnotify for notifications], wxUSE_LIBNOTIFY)
+WX_ARG_WITH(appindicator,  [  --with-appindicator     use AppIndicator (required for wxTaskBarIcon under Wayland)], wxUSE_APPINDICATOR)
 WX_ARG_WITH(opengl,        [  --with-opengl           use OpenGL (or Mesa)], wxUSE_OPENGL)
 WX_ARG_WITH(xtest,         [  --with-xtest            use XTest extension], wxUSE_XTEST)
-WX_ARG_WITH(nanosvg,       [  --with-nanosvg          use NanoSVG for rasterizing SVG], wxUSE_NANOSVG)
+WX_ARG_SYS_WITH(nanosvg,   [  --with-nanosvg          use NanoSVG for rasterizing SVG], wxUSE_NANOSVG)
 WX_ARG_WITH(lunasvg,       [  --with-lunasvg          use LunaSVG for rasterizing SVG], wxUSE_LUNASVG)
 
 if test "$wxUSE_GTK" = 1 -o "$wxUSE_X11" = 1; then
@@ -667,7 +673,6 @@ WX_ARG_DISABLE(pic,          [  --disable-pic           don't use position indep
 WX_ARG_ENABLE(no_rtti,       [  --enable-no_rtti        create code without RTTI information], wxUSE_NO_RTTI)
 WX_ARG_ENABLE(no_exceptions, [  --enable-no_exceptions  create code without C++ exceptions handling], wxUSE_NO_EXCEPTIONS)
 WX_ARG_ENABLE(permissive,    [  --enable-permissive     compile code disregarding strict ANSI], wxUSE_PERMISSIVE)
-WX_ARG_DISABLE(vararg_macros,[  --disable-vararg_macros don't use vararg macros, even if they are supported], wxUSE_VARARG_MACROS)
 
 if test "$USE_DARWIN" = 1; then
 WX_ARG_ENABLE_PARAM(universal_binary, [[  --enable-universal_binary=archs create universal binary for the specified (or all supported) architectures]], wxUSE_UNIVERSAL_BINARY)
@@ -736,7 +741,6 @@ if test "$USE_WIN32" = 1 -o "$USE_DARWIN"; then
 WX_ARG_FEATURE(fsvolume,      [  --enable-fsvolume       use wxFSVolume class], wxUSE_FSVOLUME)
 fi
 WX_ARG_FEATURE(fswatcher,     [  --enable-fswatcher      use wxFileSystemWatcher class], wxUSE_FSWATCHER)
-WX_ARG_FEATURE(geometry,      [  --enable-geometry       use geometry class], wxUSE_GEOMETRY)
 WX_ARG_FEATURE(log,           [  --enable-log            use logging system], wxUSE_LOG)
 WX_ARG_FEATURE(mimetype,      [  --enable-mimetype       use wxMimeTypesManager], wxUSE_MIMETYPE)
 WX_ARG_FEATURE(printfposparam,[  --enable-printfposparam use wxVsnprintf() which supports positional parameters], wxUSE_PRINTF_POS_PARAMS)
@@ -984,7 +988,6 @@ dnl ---------------------------------------------------------------------------
 dnl common dialogs
 dnl ---------------------------------------------------------------------------
 
-WX_ARG_FEATURE(commondlg,   [  --enable-commondlg      use all common dialogs], wxUSE_COMMONDLGS)
 WX_ARG_FEATURE(aboutdlg,    [  --enable-aboutdlg       use wxAboutBox], wxUSE_ABOUTDLG)
 WX_ARG_FEATURE(choicedlg,   [  --enable-choicedlg      use wxChoiceDialog], wxUSE_CHOICEDLG)
 WX_ARG_FEATURE(coldlg,      [  --enable-coldlg         use wxColourDialog], wxUSE_COLOURDLG)
@@ -1049,7 +1052,6 @@ WX_ARG_FEATURE(dccache,     [  --enable-dccache        cache temporary wxDC obje
 WX_ARG_FEATURE(ps-in-msw,   [  --enable-ps-in-msw      use PS printing in wxMSW (Win32 only)], wxUSE_POSTSCRIPT_ARCHITECTURE_IN_MSW)
 WX_ARG_FEATURE(ownerdrawn,  [  --enable-ownerdrawn     use owner drawn controls (Win32 and OS/2 only)], wxUSE_OWNER_DRAWN)
 WX_ARG_FEATURE(taskbarbutton,[  --enable-taskbarbutton  enable wxTaskBarButton (Win32 only)], wxUSE_TASKBARBUTTON)
-WX_ARG_FEATURE(uxtheme,     [  --enable-uxtheme        enable support for Windows XP themed look (Win32 only)], wxUSE_UXTHEME)
 WX_ARG_FEATURE(wxdib,       [  --enable-wxdib          use wxDIB class (Win32 only)], wxUSE_DIB)
 
 dnl Turn off MSW-only IE webview backend here to avoid reporting it as "on" in
@@ -1313,15 +1315,20 @@ if test "x$wxUSE_MACOSX_VERSION_MIN" = "xno"; then
 elif test "x$wxUSE_MACOSX_VERSION_MIN" = "xyes"; then
     if test "x$wxUSE_MACOSX_SDK" != "x"; then
         AC_MSG_CHECKING([SDK deployment version])
-dnl We need to quote the next line where we don't need macros and do need [] in the regex
-[
-        MACOSX_SDK_PLIST_VERSION_MIN=`defaults read "$wxUSE_MACOSX_SDK/SDKSettings" buildSettings | grep '^ *"\{0,1\}MACOSX_DEPLOYMENT_TARGET"\{0,1\} *= *"\{0,1\}[^"]*"\{0,1\}; *$' | sed 's/^ *"\{0,1\}MACOSX_DEPLOYMENT_TARGET"\{0,1\} *= *"\{0,1\}\([^"]*\)"\{0,1\} *; *$/\1/'`
-]
-        # If that failed, try again with the new key
+        defaultProperties=`defaults read "$wxUSE_MACOSX_SDK/SDKSettings" DefaultProperties`
+
+        dnl Take the first (earliest, because they are sorted) supported
+        dnl deployment target from the SDKSettings.plist file and remove
+        dnl leading spaces, quotes and trailing comma from it.
+        MACOSX_SDK_PLIST_VERSION_MIN=`echo "$defaultProperties" | sed -n -e '1,/DEPLOYMENT_TARGET_SUGGESTED_VALUES/d; s/^ *//; s/"//g; s/,//p; q'`
+
+        dnl If DEPLOYMENT_TARGET_SUGGESTED_VALUES doesn't exist, as it was in
+        dnl 10.11..10.13 SDKs, try MACOSX_DEPLOYMENT_TARGET instead.
         if test "x$MACOSX_SDK_PLIST_VERSION_MIN" = "x"; then
-[
-            MACOSX_SDK_PLIST_VERSION_MIN=`defaults read "$wxUSE_MACOSX_SDK/SDKSettings" DefaultProperties | grep '^ *"\{0,1\}MACOSX_DEPLOYMENT_TARGET"\{0,1\} *= *"\{0,1\}[^"]*"\{0,1\}; *$' | sed 's/^ *"\{0,1\}MACOSX_DEPLOYMENT_TARGET"\{0,1\} *= *"\{0,1\}\([^"]*\)"\{0,1\} *; *$/\1/'`
-]
+            dnl We need to quote the next line where we don't need macros and do need [] in the regex
+            [
+                MACOSX_SDK_PLIST_VERSION_MIN=`echo "$defaultProperties" | sed -n -e 's/^ *"\{0,1\}MACOSX_DEPLOYMENT_TARGET"\{0,1\} *= *"\{0,1\}\([^"]*\)"\{0,1\} *; *$/\1/p'`
+            ]
         fi
 
         if test "x$MACOSX_SDK_PLIST_VERSION_MIN" != "x"; then
@@ -1573,11 +1580,6 @@ dnl Note: non-empty last parameter makes check compile-only,
 dnl   skipping worthless preprocessing check
 AC_CHECK_HEADERS(langinfo.h wchar.h,,, [AC_INCLUDES_DEFAULT])
 
-dnl maybe wchar_t is in wcstr.h if we don't have wchar.h?
-if test "$ac_cv_header_wchar_h" != "yes"; then
-    AC_CHECK_HEADERS([wcstr.h],,, [AC_INCLUDES_DEFAULT()])
-fi
-
 if test "$USE_UNIX" = 1 ; then
     dnl POSIX needs this for select(), but old systems don't have it
     AC_CHECK_HEADERS([sys/select.h],,, [AC_INCLUDES_DEFAULT()])
@@ -1630,12 +1632,10 @@ AC_CHECK_SIZEOF(wchar_t, 0,
         #if defined(__DJGPP__) && !( (__GNUC_MINOR__ >= 8 && __GNUC__ == 2 ) || __GNUC__ >= 3 )
         #  error "fake wchar_t"
         #endif
-        #ifdef HAVE_WCHAR_H
-        #  ifdef __CYGWIN__
-        #    include <stddef.h>
-        #  endif
-        #  include <wchar.h>
+        #ifdef __CYGWIN__
+        #  include <stddef.h>
         #endif
+        #include <wchar.h>
         #ifdef HAVE_STDLIB_H
         #  include <stdlib.h>
         #endif
@@ -1764,7 +1764,9 @@ if test -n "$LARGEFILE_CPPFLAGS"; then
     fi
 fi
 
-dnl AC_FUNC_FSEEKO sets HAVE_FSEEKO and $ac_cv_sys_largefile_source
+dnl AC_FUNC_FSEEKO sets HAVE_FSEEKO and indicates whether _LARGEFILE_SOURCE is
+dnl needed for fseeko() via $ac_cv_sys_largefile_source in autoconf < 2.72 or
+dnl $ac_cv_func_fseeko_ftello in later versions
 dnl
 dnl it may be affected by large file flags (this happens under HP-UX 11 for
 dnl example) so set them before using it and also use C++ to ensure that we get
@@ -1775,8 +1777,9 @@ CPPFLAGS="$CPPFLAGS $LARGEFILE_CPPFLAGS"
 AC_FUNC_FSEEKO
 CPPFLAGS="$old_CPPFLAGS"
 AC_LANG_POP()
-if test "$ac_cv_sys_largefile_source" != no; then
-    WXCONFIG_CPPFLAGS="$WXCONFIG_CPPFLAGS -D_LARGEFILE_SOURCE=$ac_cv_sys_largefile_source"
+if test "$ac_cv_sys_largefile_source" = 1 || \
+   test "$ac_cv_func_fseeko_ftello" = "need _LARGEFILE_SOURCE"; then
+    WXCONFIG_CPPFLAGS="$WXCONFIG_CPPFLAGS -D_LARGEFILE_SOURCE=1"
 fi
 
 AC_C_BIGENDIAN
@@ -2673,7 +2676,7 @@ if test "$wxUSE_LIBTIFF" != "no" ; then
             tiff_jpeg_option=--with-jpeg-from-wx
         fi
 
-        dnl if you ever want to enable webp, check if it clashes with the wxUSE_LIBWBP setting
+        dnl if you ever want to enable webp, check if it clashes with the wxUSE_LIBWEBP setting
         AX_SUBDIRS_CONFIGURE([src/tiff],
             [[--disable-jbig],
              [--disable-lerc],
@@ -2767,8 +2770,35 @@ dnl ------------------------------------------------------------------------
 dnl Check for NanoSVG libraries
 dnl ------------------------------------------------------------------------
 
-if test "$wxUSE_NANOSVG" = "yes"; then
+NANOSVG_LINK=
+if test "$wxUSE_NANOSVG" != "no" ; then
     AC_DEFINE(wxUSE_NANOSVG)
+
+    if test "$wxUSE_NANOSVG" = "sys" -o "$wxUSE_NANOSVG" = "yes" ; then
+        dnl NanoSVG doesn't provide a pkg-config file, so just check for its
+        dnl header, which the system packages providing it (e.g. Debian,
+        dnl Fedora) install into a "nanosvg" subdirectory.
+        AC_CHECK_HEADER([nanosvg/nanosvg.h], [wx_found_nanosvg=yes],
+                        [wx_found_nanosvg=no], [ ])
+
+        if test "$wx_found_nanosvg" = "yes" ; then
+            wxUSE_NANOSVG=sys
+            AC_DEFINE(wxUSE_NANOSVG_EXTERNAL)
+
+            dnl Some distributions (e.g. Fedora) also build NanoSVG as a shared
+            dnl library: link with it if available, otherwise compile the
+            dnl header-only implementation into wxWidgets itself.
+            AC_CHECK_LIB(nanosvgrast, nsvgCreateRasterizer,
+                         [NANOSVG_LINK="-lnanosvgrast -lnanosvg"],
+                         [CXXFLAGS="$CXXFLAGS -DwxUSE_NANOSVG_EXTERNAL_ENABLE_IMPL"],
+                         [-lnanosvg -lm])
+        elif test "$wxUSE_NANOSVG" = "sys" ; then
+            AC_MSG_ERROR([system NanoSVG library not found! Use --with-nanosvg=builtin to use built-in version])
+        else
+            AC_MSG_WARN([system NanoSVG library not found, will use built-in instead])
+            wxUSE_NANOSVG=builtin
+        fi
+    fi
 fi
 
 dnl ------------------------------------------------------------------------
@@ -3101,19 +3131,72 @@ installed, where VER is 2, 3 or 4.
             fi
 
             if test -n "$WAYLAND_SCANNER" ; then
+                dnl wayland-protocols is normally a dependency of
+                dnl libgtk-3-dev or similar, but it's not always pulled in
+                dnl automatically, so still check that it's really there.
+                AC_CACHE_CHECK([for wayland-protocols data directory],
+                    wx_cv_wayland_protocols_dir,
+                    [
+                        wx_cv_wayland_protocols_dir=`$PKG_CONFIG --variable=pkgdatadir wayland-protocols 2>/dev/null`
+                    ]
+                )
+                WAYLAND_PROTOCOLS_DIR=$wx_cv_wayland_protocols_dir
+
+                if test -n "$WAYLAND_PROTOCOLS_DIR" -a \
+                        -f "$WAYLAND_PROTOCOLS_DIR/stable/xdg-shell/xdg-shell.xml"; then
+                    AC_DEFINE(wxHAVE_WAYLAND_SESSION_MANAGEMENT)
+                    AC_DEFINE(wxHAVE_WAYLAND_TOPLEVEL_DRAG)
+                    AC_DEFINE(wxHAVE_WAYLAND_VIEWPORTER)
+                else
+                    AC_MSG_WARN([wayland-protocols package not found, Wayland-specific functionality will be disabled])
+                    WAYLAND_XDG_SUPPORT=':'
+                fi
+
                 AC_DEFINE(wxHAVE_WAYLAND_CLIENT)
                 AC_CONFIG_COMMANDS([wayland-protocols],
                     [
                         mkdir -p lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols
                         $WAYLAND_SCANNER client-header $srcdir/src/unix/protocols/pointer-warp-v1.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/pointer-warp-v1-client-protocol.h
                         $WAYLAND_SCANNER private-code $srcdir/src/unix/protocols/pointer-warp-v1.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/pointer-warp-v1-client-protocol.c
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER client-header $srcdir/src/unix/protocols/xdg-session-management-v1.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/xdg-session-management-v1-client-protocol.h
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER private-code $srcdir/src/unix/protocols/xdg-session-management-v1.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/xdg-session-management-v1-client-protocol.c
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER client-header $WAYLAND_PROTOCOLS_DIR/stable/xdg-shell/xdg-shell.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/xdg-shell-client-protocol.h
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER private-code $WAYLAND_PROTOCOLS_DIR/stable/xdg-shell/xdg-shell.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/xdg-shell-client-protocol.c
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER client-header $srcdir/src/unix/protocols/xdg-toplevel-drag-v1.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/xdg-toplevel-drag-v1-client-protocol.h
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER private-code $srcdir/src/unix/protocols/xdg-toplevel-drag-v1.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/xdg-toplevel-drag-v1-client-protocol.c
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER client-header $WAYLAND_PROTOCOLS_DIR/stable/viewporter/viewporter.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/viewporter-client-protocol.h
+                        $WAYLAND_XDG_SUPPORT $WAYLAND_SCANNER private-code $WAYLAND_PROTOCOLS_DIR/stable/viewporter/viewporter.xml lib/wx/include/${TOOLCHAIN_FULLNAME}/wx/protocols/viewporter-client-protocol.c
                     ],
                     [
                         WAYLAND_SCANNER=$WAYLAND_SCANNER
+                        WAYLAND_XDG_SUPPORT=$WAYLAND_XDG_SUPPORT
+                        WAYLAND_PROTOCOLS_DIR=$WAYLAND_PROTOCOLS_DIR
                     ]
                 )
             else
                 AC_MSG_WARN([Wayland-specific code will be disabled])
+            fi
+        fi
+
+        if test "$wxUSE_TASKBARICON" = "yes"; then
+            if test "$wxUSE_APPINDICATOR" = "yes"; then
+                if test "$WXGTK3" = 1; then
+                    PKG_CHECK_MODULES(APPINDICATOR,
+                        [ayatana-appindicator3-0.1],
+                        [
+                            GUI_TK_LIBRARY="$GUI_TK_LIBRARY $APPINDICATOR_LIBS"
+                            CFLAGS="$APPINDICATOR_CFLAGS $CFLAGS"
+                            CXXFLAGS="$APPINDICATOR_CFLAGS $CXXFLAGS"
+                            AC_DEFINE(wxUSE_APPINDICATOR)
+                        ],
+                        [
+                            AC_MSG_WARN([libayatana-appindicator not found; wxTaskBarIcon won't work under Wayland])
+                        ])
+                else
+                    dnl In principle, we could look for ayatana-appindicator-0.1
+                    dnl when using GTK2, but for now we don't support it there.
+                    wxUSE_APPINDICATOR=no
+                fi
             fi
         fi
     fi
@@ -3866,30 +3949,6 @@ else
     fi
 fi
 
-AC_CACHE_CHECK([if wchar_t is separate type],
-    wx_cv_wchar_t_is_separate_type,
-    AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <wchar.h>],
-        [
-            return 0; }
-
-            struct Foo { void foo(wchar_t);
-                         void foo(unsigned short);
-                         void foo(unsigned int);
-                         void foo(unsigned long); };
-
-            int bar() {
-        ])],
-        wx_cv_wchar_t_is_separate_type=yes,
-        wx_cv_wchar_t_is_separate_type=no
-    )
-)
-
-if test "$wx_cv_wchar_t_is_separate_type" = "yes"; then
-    AC_DEFINE(wxWCHAR_T_IS_REAL_TYPE, 1)
-else
-    AC_DEFINE(wxWCHAR_T_IS_REAL_TYPE, 0)
-fi
-
 AC_LANG_POP() dnl C++
 
 dnl ---------------------------------------------------------------------------
@@ -4003,43 +4062,12 @@ if test "$wx_cv_func_vsnprintf" = "yes"; then
     fi
 fi
 
+dnl We still define HAVE_UNIX98_PRINTF for compatibility but we do it
+dnl unconditionally: don't bother actually testing for it, as it's supported
+dnl on all Unix systems still in use.
 if test "$wx_cv_func_snprintf" = "yes"; then
     if test "$wxUSE_PRINTF_POS_PARAMS" = "yes"; then
-
-        dnl check if snprintf() has support for positional arguments
-        dnl NB: if snprintf() has positional support we can safely suppose that also
-        dnl     other *printf() functions support them as they all belong to the same
-        dnl     family and they all fallback to the same implementation
-        AC_CACHE_CHECK([if snprintf supports positional arguments], wx_cv_func_snprintf_pos_params,
-            [
-                AC_RUN_IFELSE([AC_LANG_SOURCE([[
-                    [
-                        #include <stdio.h>
-
-                        int main (void)
-                        {
-                            char buffer[128];
-                            snprintf (buffer, 128, "%2$d %3$d %1$d", 1, 2, 3);
-                            if (strcmp ("2 3 1", buffer) == 0)
-                                exit (0);
-                            exit (1);
-                        }
-                    ]]])],
-                    wx_cv_func_snprintf_pos_params=no,
-                    wx_cv_func_snprintf_pos_params=yes,
-                    dnl be pessimistic when cross-compiling
-                    [
-                        AC_MSG_WARN([Assuming Unix98 printf() is not available,
-define HAVE_UNIX98_PRINTF as 1 in setup.h if it is available.])
-                        wx_cv_func_snprintf_pos_params=no
-                    ]
-                )
-            ]
-        )
-
-        if test "$wx_cv_func_snprintf_pos_params" = "yes"; then
-            AC_DEFINE(HAVE_UNIX98_PRINTF)
-        fi
+        AC_DEFINE(HAVE_UNIX98_PRINTF)
     fi
 fi
 
@@ -4071,21 +4099,9 @@ if test "$wx_cv_func_vsscanf" = "yes"; then
 fi
 AC_LANG_POP()
 
-dnl also look if we have wide char IO functions, notice that [f]putws are
-dnl declared in special widec.h under Solaris
-wchar_headers="#include <stdio.h>
-#include <wchar.h>"
-case "${host}" in
-    *-*-solaris2* )
-        AC_CHECK_HEADERS(widec.h,,, [AC_INCLUDES_DEFAULT()])
-        if test "$ac_cv_header_widec_h" = "yes"; then
-            wchar_headers="$wchar_headers
-#include <widec.h>"
-        fi
-esac
-
-WX_CHECK_FUNCS(putws fputws wprintf vswprintf vswscanf,,,
-               [$wchar_headers])
+WX_CHECK_FUNCS(fputws wprintf vswprintf vswscanf,,,
+               [#include <stdio.h>
+                #include <wchar.h>])
 
 dnl MinGW has a vswprintf with a different prototype, and
 dnl a _vsnwprintf with the correct prototype, but AC_CHECK_FUNCS
@@ -4653,7 +4669,7 @@ if test "$TOOLKIT" != "MSW"; then
     dnl do other tests only if we are using threads
     if test "$wxUSE_THREADS" = "yes" ; then
         AC_CHECK_FUNCS(pthread_setconcurrency,
-            AC_DEFINE(HAVE_PTHREAD_SET_CONCURRENCY),
+            AC_DEFINE(HAVE_PTHREAD_SETCONCURRENCY),
             [
                 AC_CHECK_FUNCS(thr_setconcurrency,
                     AC_DEFINE(HAVE_THR_SETCONCURRENCY),
@@ -4837,39 +4853,11 @@ dnl AC_CHECK_FUNC(getaddrinfo, AC_DEFINE(HAVE_GETADDRINFO), [
     dnl related functions (taken from python's configure.in)
     dnl sigh -- gethostbyname_r is a mess; it can have 3, 5 or 6 arguments
       AX_FUNC_WHICH_GETHOSTBYNAME_R
-      if test "x$ac_cv_func_which_gethostbyname_r" = "xno" -o \
-              "x$ac_cv_func_which_gethostbyname_r" = "xunknown" ; then
-          AC_CHECK_FUNC(gethostbyname, [ AC_DEFINE(HAVE_GETHOSTBYNAME) ],
-              [
-                  dnl Under HaikuOS it is not yet detected
-                  case "${host}" in
-                  *-*-haiku* )
-                    AC_DEFINE(HAVE_GETHOSTBYNAME)
-                    AC_MSG_WARN([Defining HAVE_GETHOSTBYNAME unconditionally under ${host}.])
-                    ;;
-                  esac
-              ]
-           )
-      fi
       dnl A similar test for getservbyname_r
       dnl I'm tempted to just not do this test which is taking much time and
       dnl do something similar as for gethostbyaddr_r, but OTOH the macro
       dnl doing the test already exists, so using it is easy enough.     - SN
       AC_raf_FUNC_WHICH_GETSERVBYNAME_R
-      if test "x$ac_cv_func_which_getservbyname_r" = "xno" -o \
-              "x$ac_cv_func_which_getservbyname_r" = "xunknown" ; then
-          AC_CHECK_FUNCS(getservbyname,[ AC_DEFINE(HAVE_GETSERVBYNAME) ],
-              [
-                  dnl Under HaikuOS it is not yet detected
-                  case "${host}" in
-                  *-*-haiku* )
-                    AC_DEFINE(HAVE_GETSERVBYNAME)
-                    AC_MSG_WARN([Defining HAVE_GETSERVBYNAME unconditionally under ${host}.])
-                    ;;
-                  esac
-              ]
-           )
-      fi
       dnl For gethostbyaddr_r, we currently do no separate test, instead, we
       dnl silently assume it's available exactly if gethostbyname_r is
       dnl available and always requires two more arguments than
@@ -5385,23 +5373,34 @@ WITH_PLUGIN_SDL=0
 if test "$wxUSE_SOUND" = "yes"; then
   if test "$USE_UNIX" = 1 -a "$USE_MAC" != 1 ; then
     if test "$wxUSE_LIBSDL" != "no"; then
-      PKG_CHECK_MODULES([SDL], [sdl2 >= 2.0.0],
+      PKG_CHECK_MODULES([SDL], [sdl3 >= 3.0.0],
                   [
                     EXTRALIBS_SDL="$SDL_LIBS"
                     CFLAGS="$SDL_CFLAGS $CFLAGS"
                     CXXFLAGS="$SDL_CFLAGS $CXXFLAGS"
                     AC_DEFINE(wxUSE_LIBSDL)
+                    AC_DEFINE(wxUSE_LIBSDL3)
                   ],
                   [
-                    AC_MSG_NOTICE([SDL 2.0 not available. Falling back to 1.2.])
-                    AM_PATH_SDL([1.2.0],
+                    AC_MSG_NOTICE([SDL 3.0 not available. Falling back to SDL 2.0.])
+                    PKG_CHECK_MODULES([SDL], [sdl2 >= 2.0.0],
                                 [
                                   EXTRALIBS_SDL="$SDL_LIBS"
                                   CFLAGS="$SDL_CFLAGS $CFLAGS"
                                   CXXFLAGS="$SDL_CFLAGS $CXXFLAGS"
                                   AC_DEFINE(wxUSE_LIBSDL)
                                 ],
-                                [wxUSE_LIBSDL="no"])
+                                [
+                                  AC_MSG_NOTICE([SDL 2.0 not available. Falling back to 1.2.])
+                                  AM_PATH_SDL([1.2.0],
+                                              [
+                                                EXTRALIBS_SDL="$SDL_LIBS"
+                                                CFLAGS="$SDL_CFLAGS $CFLAGS"
+                                                CXXFLAGS="$SDL_CFLAGS $CXXFLAGS"
+                                                AC_DEFINE(wxUSE_LIBSDL)
+                                              ],
+                                              [wxUSE_LIBSDL="no"])
+                                ])
                   ])
       if test "$wxUSE_LIBSDL" = "yes" -a "$wxUSE_PLUGINS" = "yes" ; then
         WITH_PLUGIN_SDL=1
@@ -5657,7 +5656,11 @@ if test "$wxUSE_CONFIG" = "yes" ; then
     AC_MSG_WARN(wxConfig requires wxTextFile... disabled)
   else
     AC_DEFINE(wxUSE_CONFIG)
-    AC_DEFINE(wxUSE_CONFIG_NATIVE)
+    if test "$wxUSE_MSW" = 1 -a "$wxUSE_REGKEY" != 1; then
+        AC_DEFINE(wxUSE_CONFIG_NATIVE, 0)
+    else
+        AC_DEFINE(wxUSE_CONFIG_NATIVE, 1)
+    fi
     SAMPLES_SUBDIRS="$SAMPLES_SUBDIRS config"
   fi
 fi
@@ -5728,10 +5731,6 @@ if test "$wxUSE_LOG" = "yes"; then
 
     dnl the keyboard sample requires wxUSE_LOG
     SAMPLES_SUBDIRS="$SAMPLES_SUBDIRS keyboard"
-fi
-
-if test "$wxUSE_GEOMETRY" = "yes"; then
-  AC_DEFINE(wxUSE_GEOMETRY)
 fi
 
 if test "$wxUSE_BASE64" = "yes"; then
@@ -5825,58 +5824,45 @@ if test "$ac_cv_func_gettimeofday" = "yes"; then
 fi
 
 if test "$wxUSE_DATETIME" = "yes"; then
-    dnl check for timezone variable
-    dnl   doesn't exist under Darwin / Mac OS X which uses tm_gmtoff instead
+    dnl check for timezone variable:
+    dnl   - under POSIX systems we prefer using POSIX timezone
+    dnl   - but under Windows using it results in deprecation warnings when
+    dnl     using MinGW with UCRT, so prefer using _timezone there instead
+    dnl   - it doesn't exist under Darwin / Mac OS X which uses tm_gmtoff instead
+    dnl
+    dnl keep this consistent with the CMake version in build/cmake/setup.cmake
+    if test "$USE_WIN32" = 1 ; then
+        timezone_candidates="_timezone __timezone timezone"
+    else
+        timezone_candidates="timezone _timezone __timezone"
+    fi
+
     AC_CACHE_CHECK(for timezone variable in <time.h>,
                    wx_cv_var_timezone,
                    [
                         AC_LANG_PUSH(C++)
-                        AC_COMPILE_IFELSE([AC_LANG_PROGRAM(
-                            [
-                                #include <time.h>
-                            ],
-                            [
-                                int tz;
-                                tz = timezone;
-                            ])],
-                            [
-                                wx_cv_var_timezone=timezone
-                            ],
-                            [
-                                AC_COMPILE_IFELSE([AC_LANG_PROGRAM(
-                                    [
-                                        #include <time.h>
-                                    ],
-                                    [
-                                        int tz;
-                                        tz = _timezone;
-                                    ])],
-                                    [
-                                        wx_cv_var_timezone=_timezone
-                                    ],
-                                    [
-                                        AC_COMPILE_IFELSE([AC_LANG_PROGRAM(
-                                            [
-                                                #include <time.h>
-                                            ],
-                                            [
-                                                int tz;
-                                                tz = __timezone;
-                                            ])],
-                                            [
-                                                wx_cv_var_timezone=__timezone
-                                            ],
-                                            [
-                                                if test "$USE_DOS" = 0 ; then
-                                                    AC_MSG_WARN(no timezone variable, will use tm_gmtoff instead)
-                                                fi
-                                            ]
-                                        )
-                                    ]
-                                )
-                            ]
-                        )
+                        for timezone_def in $timezone_candidates; do
+                            AC_COMPILE_IFELSE([AC_LANG_PROGRAM(
+                                [
+                                    #include <time.h>
+                                ],
+                                [
+                                    int tz;
+                                    tz = $timezone_def;
+                                ])],
+                                [
+                                    wx_cv_var_timezone=$timezone_def
+                                ]
+                            )
+                            if test "x$wx_cv_var_timezone" != x ; then
+                                break
+                            fi
+                        done
                         AC_LANG_POP()
+
+                        if test "x$wx_cv_var_timezone" = x -a "$USE_DOS" = 0 ; then
+                            AC_MSG_WARN(no timezone variable, will use tm_gmtoff instead)
+                        fi
                    ]
     )
 
@@ -6874,7 +6860,7 @@ if test "$wxUSE_PRIVATE_FONTS" = "yes"; then
                               ],
                               [AC_MSG_WARN([run-time font loading won't be supported by wxFont])])
         fi
-    elif test "$wxUSE_MAC" = 1 -o "$wxUSE_MSW" = 1; then
+    elif test "$wxUSE_QT" = 1 -o "$wxUSE_MAC" = 1 -o "$wxUSE_MSW" = 1; then
         dnl In these ports we don't need anything special.
         AC_DEFINE(wxUSE_PRIVATE_FONTS)
     fi
@@ -7398,10 +7384,6 @@ if test "$wxUSE_MSW" = 1 ; then
         AC_DEFINE(wxUSE_TASKBARBUTTON)
     fi
 
-    if test "$wxUSE_UXTHEME" = "yes"; then
-        AC_DEFINE(wxUSE_UXTHEME)
-    fi
-
 fi
 dnl wxUSE_MSW = 1
 
@@ -7666,10 +7648,6 @@ if test "$wxUSE_STC" = "yes" ; then
     for lib in scintilla lexilla; do
         WXCONFIG_STC_LIBS="$WXCONFIG_STC_LIBS -lwx${lib}${WX_LIB_FLAVOUR}-${WX_RELEASE}${HOST_SUFFIX}"
     done
-
-    if test "$wxUSE_MSW" = 1 ; then
-        EXTRALIBS_STC="-limm32"
-    fi
 fi
 
 dnl ---------------------------------------------------------------------------
@@ -7798,7 +7776,7 @@ if test "$wxUSE_MAC" = 1 ; then
         fi
     fi
 fi
-if test "$USE_DARWIN" = 1 -a "$wxUSE_MAC" != 1 -a "$wxUSE_OLD_COCOA" != 1 ; then
+if test "$USE_DARWIN" = 1 -a "$wxUSE_MAC" != 1; then
     EXTRA_FRAMEWORKS="$EXTRA_FRAMEWORKS -framework AppKit -framework IOKit -framework CoreServices -framework System -framework ApplicationServices -framework Foundation"
 fi
 
@@ -7926,7 +7904,7 @@ EXTRALIBS_XML="$EXPAT_LINK"
 EXTRALIBS_HTML="$MSPACK_LINK"
 EXTRALIBS_MEDIA="$GST_LIBS"
 if test "$wxUSE_GUI" = "yes"; then
-    EXTRALIBS_GUI=`echo $GUI_TK_LIBRARY $SDL_LIBS $PNG_LINK $JPEG_LINK $TIFF_LINK $LZMA_LINK $JBIG_LINK $WEBP_LINK $WEBKIT_LINK`
+    EXTRALIBS_GUI=`echo $GUI_TK_LIBRARY $SDL_LIBS $PNG_LINK $JPEG_LINK $TIFF_LINK $LZMA_LINK $JBIG_LINK $WEBP_LINK $NANOSVG_LINK $WEBKIT_LINK`
 fi
 if test "$wxUSE_OPENGL" = "yes"; then
     EXTRALIBS_OPENGL="$LDFLAGS_GL $OPENGL_LIBS"
@@ -7976,6 +7954,9 @@ if test "$wxUSE_GUI" = "yes"; then
             WXCONFIG_LIBS="$WEBP_LINK $WXCONFIG_LIBS"
             ;;
     esac
+    if test "$wxUSE_NANOSVG" = "sys" -a -n "$NANOSVG_LINK" ; then
+        WXCONFIG_LIBS="$NANOSVG_LINK $WXCONFIG_LIBS"
+    fi
 fi
 case "$wxUSE_REGEX" in
     builtin)
@@ -8575,6 +8556,7 @@ echo "                                       png                ${wxUSE_LIBPNG-n
 echo "                                       regex              ${wxUSE_REGEX}"
 echo "                                       tiff               ${wxUSE_LIBTIFF-none}"
 echo "                                       webp               ${wxUSE_LIBWEBP-none}"
+echo "                                       nanosvg            ${wxUSE_NANOSVG-none}"
 if test "$wxUSE_X11" = 1; then
 echo "                                       xpm                ${wxUSE_LIBXPM-none}"
 fi

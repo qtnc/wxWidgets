@@ -39,12 +39,23 @@ protected:
     // pointers to this class (and protected dtor enforces this).
     ~wxMSWOwnerDrawnButtonBase() = default;
 
+    // Make the control owner drawn or reset it to normal style.
+    void MSWMakeOwnerDrawn(bool ownerDrawn);
+
     // Make the control owner drawn if necessary to implement support for the
     // given foreground colour.
     void MSWMakeOwnerDrawnIfNecessary(const wxColour& colFg);
 
     // Return true if the control is currently owner drawn.
     bool MSWIsOwnerDrawn() const;
+
+    // Update the control to reflect its new checked state, which must be one
+    // of BST_UNCHECKED, BST_CHECKED or BST_INDETERMINATE and different from
+    // the current one.
+    //
+    // This should be used instead of just sending BM_SETCHECK to the control
+    // to handle owner-drawn buttons correctly.
+    void MSWSetCheck(int state);
 
     // Draw the button if the message information about which is provided in
     // the given DRAWITEMSTRUCT asks us to do it, otherwise just return false.
@@ -73,9 +84,6 @@ protected:
 
 
 private:
-    // Make the control owner drawn or reset it to normal style.
-    void MSWMakeOwnerDrawn(bool ownerDrawn);
-
     // Event handlers used to update the appearance of owner drawn button.
     void OnMouseEnterOrLeave(wxMouseEvent& event);
     void OnMouseLeft(wxMouseEvent& event);
@@ -100,7 +108,7 @@ private:
 template <class T>
 class wxMSWOwnerDrawnButton
     : public T,
-      private wxMSWOwnerDrawnButtonBase
+      protected wxMSWOwnerDrawnButtonBase
 {
 private:
     typedef T Base;

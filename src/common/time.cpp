@@ -61,15 +61,19 @@ wxDECL_FOR_STRICT_MINGW32(void, tzset, (void));
     #include <values.h>
 #endif
 
+#ifdef __WINDOWS__
+    #include "wx/msw/private/filetime.h"
+#endif
+
 namespace
 {
 
 const int MILLISECONDS_PER_SECOND = 1000;
-#if !defined(__WINDOWS__)
 const int MICROSECONDS_PER_MILLISECOND = 1000;
-#ifdef HAVE_GETTIMEOFDAY
+#if defined(__WINDOWS__)
+const int FILETIME_100NS_PER_USEC = 10;
+#elif defined(HAVE_GETTIMEOFDAY)
 const int MICROSECONDS_PER_SECOND = 1000*1000;
-#endif
 #endif
 
 } // anonymous namespace
@@ -135,15 +139,25 @@ int wxGetTimeZone()
 
         wxLocaltime_r(&t, &tm);
 
+        // this function is supposed to return the same value whether DST is
+        // enabled or not, but tm_gmtoff includes the DST offset if DST is on,
+        // so find the next moment when it is not: checking once every 30 days
+        // is enough as periods without DST are always longer than this
+        for ( int n = 0; n < 12 && tm.tm_isdst > 0; ++n )
+        {
+            t += 30*24*60*60;
+
+            wxLocaltime_r(&t, &tm);
+        }
+
         // note that GMT offset is the opposite of time zone and so to return
         // consistent results in both WX_GMTOFF_IN_TM and !WX_GMTOFF_IN_TM
         // cases we have to negate it
         int gmtoffset = static_cast<int>(-tm.tm_gmtoff);
 
-        // this function is supposed to return the same value whether DST is
-        // enabled or not, so we need to use an additional offset if DST is on
-        // as tm_gmtoff already does include it
-        if ( tm.tm_isdst )
+        // if we still couldn't find a moment without DST, assume that the DST
+        // offset is 1 hour, as is usually the case
+        if ( tm.tm_isdst > 0 )
             gmtoffset += 3600;
 
         s_gmtoffset = gmtoffset;
@@ -157,16 +171,24 @@ int wxGetTimeZone()
     // We must initialize the time zone information before using it. It's not a
     // problem if we do it twice due to a race condition, as it's idempotent
     // anyhow, so don't bother with any locks here.
-    static bool s_tzSet = (_tzset(), true);
-    wxUnusedVar(s_tzSet);
+    static bool s_tzSet;
+    if (!s_tzSet)
+    {
+        _tzset();
+        s_tzSet = true;
+    }
 
     long t;
     _get_timezone(&t);
     return t;
 #else // Use some kind of time zone variable.
     // In any case we must initialize the time zone before using it.
-    static bool s_tzSet = (tzset(), true);
-    wxUnusedVar(s_tzSet);
+    static bool s_tzSet;
+    if (!s_tzSet)
+    {
+        tzset();
+        s_tzSet = true;
+    }
 
     #if defined(WX_TIMEZONE) // If WX_TIMEZONE was defined by configure, use it.
         return WX_TIMEZONE;
@@ -225,12 +247,7 @@ wxLongLong wxGetUTCTimeUSec()
     FILETIME ft;
     ::GetSystemTimeAsFileTime(&ft);
 
-    // FILETIME is in 100ns or 0.1us since 1601-01-01, transform to us since
-    // 1970-01-01.
-    wxLongLong t(ft.dwHighDateTime, ft.dwLowDateTime);
-    t /= 10;
-    t -= wxLL(11644473600000000); // Unix - Windows epochs difference in us.
-    return t;
+    return wxMSWImpl::FileTimeToUnix100ns(ft) / FILETIME_100NS_PER_USEC;
 #else // non-MSW
 
 #ifdef HAVE_GETTIMEOFDAY
@@ -255,15 +272,7 @@ wxLongLong wxGetUTCTimeMillis()
     // If possible, use a function which avoids conversions from
     // broken-up time structures to milliseconds
 #if defined(__WINDOWS__)
-    FILETIME ft;
-    ::GetSystemTimeAsFileTime(&ft);
-
-    // FILETIME is expressed in 100ns (or 0.1us) units since 1601-01-01,
-    // transform them to ms since 1970-01-01.
-    wxLongLong t(ft.dwHighDateTime, ft.dwLowDateTime);
-    t /= 10000;
-    t -= wxLL(11644473600000); // Unix - Windows epochs difference in ms.
-    return t;
+    return wxGetUTCTimeUSec() / MICROSECONDS_PER_MILLISECOND;
 #else // !__WINDOWS__
     wxLongLong val = MILLISECONDS_PER_SECOND;
 

@@ -29,6 +29,7 @@
 #endif
 
 #include "wx/msw/private.h"
+#include "wx/msw/private/darkmode.h"
 #include "wx/private/window.h"
 #include "wx/renderer.h"
 #include "wx/msw/uxtheme.h"
@@ -78,32 +79,21 @@ bool wxRadioButton::Create(wxWindow *parent,
     return true;
 }
 
-bool wxRadioButton::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
-{
-    // Weirdly enough, even though radio buttons support dark theme (they
-    // notably change the way they draw the focus rectangle if we set it), they
-    // still use the default black foreground colour in it, making their text
-    // unreadable, so we need to change it manually.
-    wxRadioButtonBase::MSWGetDarkModeSupport(support);
-
-    support.setForeground = true;
-
-    return true;
-}
-
 // ----------------------------------------------------------------------------
 // wxRadioButton functions
 // ----------------------------------------------------------------------------
 
 void wxRadioButton::SetValue(bool value)
 {
-    m_isChecked = value;
-
-    if ( !IsOwnerDrawn() )
-        ::SendMessage(GetHwnd(), BM_SETCHECK,
-                      value ? BST_CHECKED : BST_UNCHECKED, 0);
-    else // owner drawn buttons don't react to this message
-        Refresh();
+    // Note that this function is called for all the other buttons in the
+    // group when one of them is checked, even if they're already unchecked,
+    // so don't do anything if the state doesn't change to avoid refreshing
+    // them needlessly if they are owner drawn.
+    if ( value != m_isChecked )
+    {
+        m_isChecked = value;
+        MSWSetCheck(value ? BST_CHECKED : BST_UNCHECKED);
+    }
 
     if ( !value || HasFlag(wxRB_SINGLE) )
         return;
@@ -349,6 +339,14 @@ int wxRadioButton::MSWGetButtonCheckedFlag() const
 void wxRadioButton::MSWDrawButtonBitmap(wxDC& dc, const wxRect& rect, int flags)
 {
     wxRendererNative::Get().DrawRadioBitmap(this, dc, rect, flags);
+}
+
+void wxRadioButton::MSWSetDarkOrLightMode()
+{
+    wxRadioButtonBase::MSWSetDarkOrLightMode();
+
+    // Use owner-draw mode if needed for dark mode or custom text colour
+    MSWMakeOwnerDrawn(wxMSWDarkMode::IsActive() || m_hasFgCol);
 }
 
 #if wxUSE_ACCESSIBILITY

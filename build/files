@@ -545,6 +545,7 @@ BASE_CMN_HDR =
     wx/evtloop.h
     wx/evtloopsrc.h
     wx/except.h
+    wx/extradata.h
     wx/features.h
     wx/flags.h
     wx/ffile.h
@@ -608,6 +609,7 @@ BASE_CMN_HDR =
     wx/sstream.h
     wx/stack.h
     wx/stackwalk.h
+    wx/stdformat.h
     wx/stdpaths.h
     wx/stdstream.h
     wx/stockitem.h
@@ -850,6 +852,7 @@ GUI_CMN_SRC =
     src/common/statlinecmn.cpp
     src/common/stattextcmn.cpp
     src/common/stockitem.cpp
+    src/common/svggc.cpp
     src/common/tbarbase.cpp
     src/common/textcmn.cpp
     src/common/textentrycmn.cpp
@@ -1189,6 +1192,7 @@ GUI_CMN_HDR =
     wx/statline.h
     wx/stattext.h
     wx/statusbr.h
+    wx/svggc.h
     wx/systhemectrl.h
     wx/taskbar.h
     wx/taskbarbutton.h
@@ -1639,6 +1643,7 @@ MSW_LOWLEVEL_SRC =
     src/msw/sound.cpp
     src/msw/taskbar.cpp
     src/msw/taskbarbutton.cpp
+    src/msw/taskdlg.cpp
     src/msw/textmeasure.cpp
     src/msw/tooltip.cpp
     src/msw/toplevel.cpp
@@ -2072,6 +2077,7 @@ OSX_SHARED_HDR =
     wx/osx/fontdlg.h
     wx/osx/frame.h
     wx/osx/gauge.h
+    wx/osx/hyperlink.h
     wx/osx/listbox.h
     wx/osx/mdi.h
     wx/osx/menu.h
@@ -2149,6 +2155,7 @@ OSX_COCOA_SRC =
     src/osx/cocoa/evtloop.mm
     src/osx/cocoa/filedlg.mm
     src/osx/cocoa/gauge.mm
+    src/osx/cocoa/hyperlink.mm
     src/osx/cocoa/listbox.mm
     src/osx/cocoa/menu.mm
     src/osx/cocoa/menuitem.mm
@@ -2759,6 +2766,8 @@ RIBBON_SRC =
     src/ribbon/art_msw.cpp
     src/ribbon/art_aui.cpp
     src/ribbon/art_msw_flat.cpp
+    src/ribbon/backstage.cpp
+    src/ribbon/backstagecontrols.cpp
     src/ribbon/bar.cpp
     src/ribbon/buttonbar.cpp
     src/ribbon/control.cpp
@@ -2770,12 +2779,15 @@ RIBBON_SRC =
 RIBBON_HDR =
     wx/ribbon/art.h
     wx/ribbon/art_internal.h
+    wx/ribbon/backstage.h
+    wx/ribbon/backstagecontrols.h
     wx/ribbon/bar.h
     wx/ribbon/buttonbar.h
     wx/ribbon/control.h
     wx/ribbon/gallery.h
     wx/ribbon/page.h
     wx/ribbon/panel.h
+    wx/ribbon/private/backstage.h
     wx/ribbon/toolbar.h
     wx/xrc/xh_ribbon.h
 

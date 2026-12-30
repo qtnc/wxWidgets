@@ -384,9 +384,11 @@ bool MyApp::OnInit()
     if ( !wxApp::OnInit() )
         return false;
 
+#if wxUSE_INTL
     // Locale affects on the language used in the calendar, and may affect
     // the first day of the week, so set it before creating the controls.
     wxUILocale::UseDefault();
+#endif
 
     // Create the main application window
     MyFrame* frame = new MyFrame("Calendar wxWidgets sample");
@@ -757,8 +759,8 @@ MyPanel::MyPanel(wxWindow *parent)
     bool horizontal = ( wxSystemSettings::GetMetric(wxSYS_SCREEN_X) > wxSystemSettings::GetMetric(wxSYS_SCREEN_Y) );
     m_sizer = new wxBoxSizer( horizontal ? wxHORIZONTAL : wxVERTICAL );
 
-    m_sizer->Add(m_date, 0, wxALIGN_CENTER | wxALL, 10 );
-    m_sizer->Add(m_calendar, 0, wxALIGN_CENTER | wxALIGN_LEFT);
+    m_sizer->Add(m_date, wxSizerFlags().Center().DoubleBorder());
+    m_sizer->Add(m_calendar, wxSizerFlags().Center());
 
     SetSizer( m_sizer );
     m_sizer->SetSizeHints( this );

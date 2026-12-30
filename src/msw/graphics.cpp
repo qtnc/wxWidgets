@@ -42,7 +42,11 @@
 #include "wx/dcgraph.h"
 #include "wx/rawbmp.h"
 
+#include "wx/private/make_unique.h"
+
 #include <float.h> // for FLT_MAX, FLT_MIN
+
+wxGCC_WARNING_SUPPRESS(double-promotion)
 
 #ifdef _MSC_VER
     #pragma comment(lib, "gdiplus")
@@ -92,7 +96,7 @@ StringFormat* gs_drawTextStringFormat = nullptr;
 // Get the string format used for the text drawing and measuring functions:
 // notice that it must be the same one for all of them, otherwise the drawn
 // text might be of different size than what measuring it returned.
-inline StringFormat* GetDrawTextStringFormat(wxLayoutDirection dir = wxLayout_Default)
+inline StringFormat* GetDrawTextStringFormat(DWORD layoutDir = 0)
 {
     if ( !gs_drawTextStringFormat )
     {
@@ -103,13 +107,138 @@ inline StringFormat* GetDrawTextStringFormat(wxLayoutDirection dir = wxLayout_De
         auto flags = gs_drawTextStringFormat->GetFormatFlags()
                    | StringFormatFlagsMeasureTrailingSpaces;
 
-        if ( dir == wxLayout_RightToLeft )
+        if ( (layoutDir & LAYOUT_RTL) != 0 )
             flags |= StringFormatFlagsDirectionRightToLeft;
 
         gs_drawTextStringFormat->SetFormatFlags(flags);
     }
 
     return gs_drawTextStringFormat;
+}
+
+// Create GDI+ bitmap from wxBitmap with alpha channel.
+//
+// Returns nullptr if the bitmap data couldn't be accessed.
+std::unique_ptr<Bitmap> CreateGDIPlusBitmapWithAlpha(const wxBitmap& bmp)
+{
+    // wxAlphaPixelData needs a non-const bitmap, even though we don't modify
+    // it here, so use a (shallow) copy of it.
+    wxBitmap bmpCopy(bmp);
+    wxAlphaPixelData data(bmpCopy);
+    if ( !data )
+        return nullptr;
+
+    const int width = data.GetWidth();
+    const int height = data.GetHeight();
+
+    auto image = std::make_unique<Bitmap>(width, height, PixelFormat32bppPARGB);
+    if ( image->GetLastStatus() != Ok )
+        return nullptr;
+
+    Rect bounds(0, 0, width, height);
+    BitmapData imageData;
+    if ( image->LockBits(&bounds, ImageLockModeWrite,
+                         PixelFormat32bppPARGB, &imageData) != Ok )
+        return nullptr;
+
+    // wxBitmap pixel data uses premultiplied alpha under MSW, which is exactly
+    // what PixelFormat32bppPARGB uses too, so we can just copy it.
+    wxAlphaPixelData::Iterator p(data);
+    BYTE* const start = static_cast<BYTE*>(imageData.Scan0);
+    for ( int y = 0; y < height; ++y )
+    {
+        wxAlphaPixelData::Iterator rowStart = p;
+
+        ARGB* dest = reinterpret_cast<ARGB*>(start + imageData.Stride * y);
+        for ( int x = 0; x < width; ++x, ++p )
+        {
+            *dest++ = Color::MakeARGB(p.Alpha(), p.Red(), p.Green(), p.Blue());
+        }
+
+        p = rowStart;
+        p.OffsetY(data, 1);
+    }
+
+    image->UnlockBits(&imageData);
+
+    return image;
+}
+
+// Create GDI+ bitmap from wxBitmap, taking into account its alpha channel
+// and/or mask, if any.
+std::unique_ptr<Bitmap> CreateGDIPlusBitmap(const wxBitmap& bmp)
+{
+    std::unique_ptr<Bitmap> image;
+
+    // Bitmap::FromHBITMAP() ignores the alpha channel, so we can't use it for
+    // bitmaps with alpha.
+    if ( bmp.HasAlpha() )
+        image = CreateGDIPlusBitmapWithAlpha(bmp);
+
+    if ( !image )
+    {
+        image.reset(Bitmap::FromHBITMAP((HBITMAP)bmp.GetHBITMAP(),
+#if wxUSE_PALETTE
+            (HPALETTE)bmp.GetPalette()->GetHPALETTE()
+#else
+            nullptr
+#endif
+        ));
+    }
+
+    if ( bmp.GetMask() )
+    {
+        size_t width = image->GetWidth();
+        size_t height = image->GetHeight();
+        Rect bounds(0, 0, width, height);
+
+        // We need to have an alpha channel to apply the mask to.
+        if ( image->GetPixelFormat() != PixelFormat32bppPARGB )
+        {
+            Bitmap* const imageWithAlpha = image->Clone(bounds, PixelFormat32bppPARGB);
+            image.reset(imageWithAlpha);
+        }
+
+        // If there is a mask, set the alpha bytes in the target buffer to
+        // fully transparent or retain original value
+        Bitmap interimMask((HBITMAP)bmp.GetMask()->GetMaskBitmap(),nullptr);
+        wxASSERT(interimMask.GetPixelFormat() == PixelFormat1bppIndexed);
+
+        BitmapData dataMask ;
+        interimMask.LockBits(&bounds,ImageLockModeRead,
+            interimMask.GetPixelFormat(),&dataMask);
+
+        BitmapData imageData ;
+        image->LockBits(&bounds,ImageLockModeWrite, PixelFormat32bppPARGB, &imageData);
+
+        for ( size_t y = 0 ; y < height ; ++y)
+        {
+            BYTE maskPattern = 0;
+            BYTE maskByte = 0;
+            const BYTE* mask = reinterpret_cast<BYTE*>(dataMask.Scan0) + dataMask.Stride * y;
+            ARGB* dest = reinterpret_cast<ARGB*>(reinterpret_cast<BYTE*>(imageData.Scan0) + imageData.Stride * y);
+            for( size_t x = 0 ; x < width; ++x)
+            {
+                if ( x % 8 == 0)
+                {
+                    maskPattern = 0x80;
+                    maskByte = *mask++;
+                }
+                else
+                    maskPattern >>= 1;
+
+                if ( (maskByte & maskPattern) == 0 )
+                    *dest = 0x00000000;
+
+                dest++;
+            }
+        }
+
+        image->UnlockBits(&imageData);
+        interimMask.UnlockBits(&dataMask);
+    }
+
+    return image;
 }
 
 } // anonymous namespace
@@ -136,7 +265,6 @@ class wxGDIPlusPathData : public wxGraphicsPathData
 {
 public :
     wxGDIPlusPathData(wxGraphicsRenderer* renderer, GraphicsPath* path = nullptr);
-    ~wxGDIPlusPathData();
 
     virtual wxGraphicsObjectRefData *Clone() const override;
 
@@ -186,7 +314,7 @@ public :
     */
 
     // returns the native path
-    virtual void * GetNativePath() const override { return m_path; }
+    virtual void * GetNativePath() const override { return m_path.get(); }
 
     // give the native path returned by GetNativePath() back (there might be some deallocations necessary)
     virtual void UnGetNativePath(void * WXUNUSED(path)) const override {}
@@ -200,7 +328,7 @@ public :
     virtual bool Contains( wxDouble x, wxDouble y, wxPolygonFillMode fillStyle = wxODDEVEN_RULE) const override;
 
 private :
-    GraphicsPath* m_path;
+    std::unique_ptr<GraphicsPath> m_path;
     bool m_logCurrentPointSet;
     PointF m_logCurrentPoint;
     bool m_figureOpened;
@@ -211,7 +339,6 @@ class wxGDIPlusMatrixData : public wxGraphicsMatrixData
 {
 public :
     wxGDIPlusMatrixData(wxGraphicsRenderer* renderer, Matrix* matrix = nullptr) ;
-    virtual ~wxGDIPlusMatrixData() ;
 
     virtual wxGraphicsObjectRefData* Clone() const override;
 
@@ -261,7 +388,7 @@ public :
     // returns the native representation
     virtual void * GetNativeMatrix() const override;
 private:
-    Matrix* m_matrix ;
+    std::unique_ptr<Matrix> m_matrix ;
 } ;
 
 
@@ -270,8 +397,6 @@ class wxGDIPlusPenBrushBaseData : public wxGraphicsObjectRefData
 {
 public:
     wxGDIPlusPenBrushBaseData(wxGraphicsRenderer* renderer);
-
-    virtual void Init();
 
     void CreateLinearGradientBrush(wxDouble x1, wxDouble y1,
                                    wxDouble x2, wxDouble y2,
@@ -283,17 +408,15 @@ public:
                                    const wxGraphicsGradientStops& stops,
                                    const wxGraphicsMatrix& matrix = wxNullGraphicsMatrix);
 protected:
-    virtual ~wxGDIPlusPenBrushBaseData();
-
-    Brush* m_brush;
-    GraphicsPath* m_brushPath;
-    Image* m_image;
+    std::unique_ptr<GraphicsPath> m_brushPath;
+    std::unique_ptr<Image> m_image;
+    std::unique_ptr<Brush> m_brush;
 
 
 private:
     // common part of Create{Linear,Radial}GradientBrush()
     template <typename T>
-    void SetGradientStops(T *brush,
+    void SetGradientStops(T& brush,
                           const wxGraphicsGradientStops& stops,
                           bool reversed = false);
 };
@@ -303,15 +426,12 @@ class wxGDIPlusPenData : public wxGDIPlusPenBrushBaseData
 {
 public:
     wxGDIPlusPenData( wxGraphicsRenderer* renderer, const wxGraphicsPenInfo &info );
-    ~wxGDIPlusPenData();
-
-    virtual void Init() override;
 
     virtual wxDouble GetWidth() { return m_width; }
-    virtual Pen* GetGDIPlusPen() { return m_pen; }
+    virtual Pen* GetGDIPlusPen() { return m_pen.get(); }
 
 protected :
-    Pen* m_pen;
+    std::unique_ptr<Pen> m_pen;
     wxDouble m_width;
 };
 
@@ -321,9 +441,8 @@ class wxGDIPlusBrushData : public wxGDIPlusPenBrushBaseData
 public:
     wxGDIPlusBrushData( wxGraphicsRenderer* renderer );
     wxGDIPlusBrushData( wxGraphicsRenderer* renderer, const wxBrush &brush );
-    ~wxGDIPlusBrushData ();
 
-    virtual Brush* GetGDIPlusBrush() { return m_brush; }
+    virtual Brush* GetGDIPlusBrush() { return m_brush.get(); }
 
 };
 
@@ -333,18 +452,16 @@ public:
     wxGDIPlusBitmapData( wxGraphicsRenderer* renderer, Bitmap* bitmap );
     wxGDIPlusBitmapData( wxGraphicsRenderer* renderer, const wxBitmap &bmp );
     wxGDIPlusBitmapData(wxGraphicsRenderer* renderer, const wxImage& img);
-    ~wxGDIPlusBitmapData ();
 
-    virtual Bitmap* GetGDIPlusBitmap() { return m_bitmap; }
-    virtual void* GetNativeBitmap() const override { return m_bitmap; }
+    virtual Bitmap* GetGDIPlusBitmap() { return m_bitmap.get(); }
+    virtual void* GetNativeBitmap() const override { return m_bitmap.get(); }
 
 #if wxUSE_IMAGE
     wxImage ConvertToImage() const;
 #endif // wxUSE_IMAGE
 
 private :
-    Bitmap* m_bitmap;
-    Bitmap* m_helper;
+    std::unique_ptr<Bitmap> m_bitmap;
 };
 
 class wxGDIPlusFontData : public wxGraphicsObjectRefData
@@ -367,10 +484,8 @@ public:
                       int style,
                       Brush* textBrush);
 
-    ~wxGDIPlusFontData();
-
-    virtual Brush* GetGDIPlusBrush() { return m_textBrush; }
-    virtual Font* GetGDIPlusFont() { return m_font; }
+    virtual Brush* GetGDIPlusBrush() { return m_textBrush.get(); }
+    virtual Font* GetGDIPlusFont() { return m_font.get(); }
     virtual FontFamily * GetGDIPlusPrivateFontFamily() const
     {
 #if wxUSE_PRIVATE_FONTS
@@ -397,8 +512,8 @@ private :
         Init(name, sizeInPixels, style, new SolidBrush(wxColourToColor(col)));
     }
 
-    Brush* m_textBrush;
-    Font* m_font;
+    std::unique_ptr<Brush> m_textBrush;
+    std::unique_ptr<Font> m_font;
 #if wxUSE_PRIVATE_FONTS
     FontFamily* m_privateFontFamily;
 #endif // wxUSE_PRIVATE_FONTS
@@ -481,9 +596,9 @@ public:
     virtual void GetSize( wxDouble* width, wxDouble *height );
     virtual void GetDPI(wxDouble* dpiX, wxDouble* dpiY) const override;
 
-    Graphics* GetGraphics() const { return m_context; }
+    Graphics* GetGraphics() const { return m_context.get(); }
 
-    bool IsRTL() const { return m_layoutDir == wxLayout_RightToLeft; }
+    bool IsRTL() const { return (m_layoutDir & LAYOUT_RTL) != 0; }
 
     virtual WXHDC GetNativeHDC() override;
     virtual void ReleaseNativeHDC(WXHDC hdc) override;
@@ -494,18 +609,18 @@ protected:
     // Used from ctors (including those in the derived classes) and takes
 
     // ownership of the graphics pointer that must be non-null.
-    void Init(Graphics* graphics, int width, int height, const Matrix* inheritedTransform = nullptr);
+    void Init(std::unique_ptr<Graphics> graphics, int width, int height, const Matrix* inheritedTransform = nullptr);
 
 private:
     virtual void DoDrawText(const wxString& str, wxDouble x, wxDouble y) override;
 
-    Graphics* m_context;
+    std::unique_ptr<Graphics> m_context;
     wxStack<GraphicsState> m_stateStack;
     GraphicsState m_state1;
     GraphicsState m_state2;
-    Matrix* m_internalTransform;
-    Matrix* m_internalTransformInv;
-    wxLayoutDirection m_layoutDir = wxLayout_Default;
+    std::unique_ptr<Matrix> m_internalTransform;
+    std::unique_ptr<Matrix> m_internalTransformInv;
+    DWORD m_layoutDir = 0;
 
     wxDECLARE_NO_COPY_CLASS(wxGDIPlusContext);
 };
@@ -522,7 +637,7 @@ public:
     {
         Init
         (
-            new Graphics(m_bitmap.GetGDIPlusBitmap()),
+            std::make_unique<Graphics>(m_bitmap.GetGDIPlusBitmap()),
             image.GetWidth(),
             image.GetHeight()
         );
@@ -725,26 +840,11 @@ private :
 wxGDIPlusPenBrushBaseData::wxGDIPlusPenBrushBaseData(wxGraphicsRenderer* renderer)
     : wxGraphicsObjectRefData(renderer)
 {
-    Init();
-}
-
-wxGDIPlusPenBrushBaseData::~wxGDIPlusPenBrushBaseData()
-{
-    delete m_brush;
-    delete m_brushPath;
-    delete m_image;
-}
-
-void wxGDIPlusPenBrushBaseData::Init()
-{
-    m_brush = nullptr;
-    m_brushPath = nullptr;
-    m_image = nullptr;
 }
 
 template <typename T>
 void
-wxGDIPlusPenBrushBaseData::SetGradientStops(T *brush,
+wxGDIPlusPenBrushBaseData::SetGradientStops(T& brush,
         const wxGraphicsGradientStops& stops,
         bool reversed)
 {
@@ -780,7 +880,7 @@ wxGDIPlusPenBrushBaseData::SetGradientStops(T *brush,
         }
     }
 
-    brush->SetInterpolationColors(&colors[0], &positions[0], numStops);
+    brush.SetInterpolationColors(&colors[0], &positions[0], numStops);
 }
 
 void
@@ -790,8 +890,8 @@ wxGDIPlusPenBrushBaseData::CreateLinearGradientBrush(
     const wxGraphicsGradientStops& stops,
     const wxGraphicsMatrix& matrix)
 {
-    LinearGradientBrush * const
-        brush = new LinearGradientBrush(PointF(x1, y1) , PointF(x2, y2),
+    auto brush = std::make_unique<LinearGradientBrush>(
+                                        PointF(x1, y1) , PointF(x2, y2),
                                         wxColourToColor(stops.GetStartColour()),
                                         wxColourToColor(stops.GetEndColour()));
 
@@ -806,8 +906,8 @@ wxGDIPlusPenBrushBaseData::CreateLinearGradientBrush(
         brush->MultiplyTransform(m);
     }
 
-    SetGradientStops(brush, stops);
-    m_brush = brush;
+    SetGradientStops(*brush, stops);
+    m_brush = std::move(brush);
 }
 
 void
@@ -818,11 +918,11 @@ wxGDIPlusPenBrushBaseData::CreateRadialGradientBrush(
     const wxGraphicsGradientStops& stops,
     const wxGraphicsMatrix& matrix)
 {
-    m_brushPath = new GraphicsPath();
+    m_brushPath = std::make_unique<GraphicsPath>();
     m_brushPath->AddEllipse( (REAL)(endX-radius), (REAL)(endY-radius),
                              (REAL)(2*radius), (REAL)(2*radius));
 
-    PathGradientBrush * const brush = new PathGradientBrush(m_brushPath);
+    auto brush = std::make_unique<PathGradientBrush>(m_brushPath.get());
     brush->SetCenterPoint(PointF(startX, startY));
     brush->SetCenterColor(wxColourToColor(stops.GetStartColour()));
 
@@ -843,8 +943,8 @@ wxGDIPlusPenBrushBaseData::CreateRadialGradientBrush(
 
     // Because the GDI+ API draws radial gradients from outside towards the
     // center we have to reverse the order of the gradient stops.
-    SetGradientStops(brush, stops, true);
-    m_brush = brush;
+    SetGradientStops(*brush, stops, true);
+    m_brush = std::move(brush);
 }
 
 
@@ -852,24 +952,13 @@ wxGDIPlusPenBrushBaseData::CreateRadialGradientBrush(
 // wxGDIPlusPen implementation
 //-----------------------------------------------------------------------------
 
-wxGDIPlusPenData::~wxGDIPlusPenData()
-{
-    delete m_pen;
-}
-
-void wxGDIPlusPenData::Init()
-{
-    m_pen = nullptr ;
-}
-
 wxGDIPlusPenData::wxGDIPlusPenData( wxGraphicsRenderer* renderer,
                                     const wxGraphicsPenInfo &info )
     : wxGDIPlusPenBrushBaseData(renderer)
 {
-    Init();
     m_width = info.GetWidth();
 
-    m_pen = new Pen(wxColourToColor(info.GetColour()), m_width );
+    m_pen = std::make_unique<Pen>(wxColourToColor(info.GetColour()), m_width );
 
     LineCap cap;
     switch ( info.GetCap() )
@@ -944,13 +1033,12 @@ wxGDIPlusPenData::wxGDIPlusPenData( wxGraphicsRenderer* renderer,
             int count = info.GetDashes( &dashes );
             if ((dashes != nullptr) && (count > 0))
             {
-                REAL *userLengths = new REAL[count];
+                std::vector<REAL> userLengths(count);
                 for ( int i = 0; i < count; ++i )
                 {
                     userLengths[i] = dashes[i];
                 }
-                m_pen->SetDashPattern( userLengths, count);
-                delete[] userLengths;
+                m_pen->SetDashPattern( userLengths.data(), count);
             }
         }
         break;
@@ -959,15 +1047,9 @@ wxGDIPlusPenData::wxGDIPlusPenData( wxGraphicsRenderer* renderer,
             wxBitmap bmp = info.GetStipple();
             if ( bmp.IsOk() )
             {
-                m_image = Bitmap::FromHBITMAP((HBITMAP)bmp.GetHBITMAP(),
-#if wxUSE_PALETTE
-                    (HPALETTE)bmp.GetPalette()->GetHPALETTE()
-#else
-                    nullptr
-#endif
-                );
-                m_brush = new TextureBrush(m_image);
-                m_pen->SetBrush( m_brush );
+                m_image = CreateGDIPlusBitmap(bmp);
+                m_brush = std::make_unique<TextureBrush>(m_image.get());
+                m_pen->SetBrush( m_brush.get() );
             }
 
         }
@@ -1000,13 +1082,13 @@ wxGDIPlusPenData::wxGDIPlusPenData( wxGraphicsRenderer* renderer,
             default:
                 style = HatchStyleHorizontal;
             }
-            m_brush = new HatchBrush
+            m_brush = std::make_unique<HatchBrush>
                              (
                                 style,
                                 wxColourToColor(info.GetColour()),
-                                Color::Transparent
+                                Color(Color::Transparent)
                              );
-            m_pen->SetBrush( m_brush );
+            m_pen->SetBrush( m_brush.get() );
         }
         break;
     }
@@ -1019,22 +1101,18 @@ wxGDIPlusPenData::wxGDIPlusPenData( wxGraphicsRenderer* renderer,
         break;
 
     case wxGRADIENT_LINEAR:
-        if (m_brush)
-            delete m_brush;
         CreateLinearGradientBrush(info.GetX1(), info.GetY1(),
                                   info.GetX2(), info.GetY2(),
                                   info.GetStops());
-        m_pen->SetBrush(m_brush);
+        m_pen->SetBrush(m_brush.get());
         break;
 
     case wxGRADIENT_RADIAL:
-        if (m_brush)
-            delete m_brush;
         CreateRadialGradientBrush(info.GetStartX(), info.GetStartY(),
                                   info.GetEndX(), info.GetEndY(),
                                   info.GetRadius(),
                                   info.GetStops());
-        m_pen->SetBrush(m_brush);
+        m_pen->SetBrush(m_brush.get());
         break;
     }
 }
@@ -1046,16 +1124,14 @@ wxGDIPlusPenData::wxGDIPlusPenData( wxGraphicsRenderer* renderer,
 wxGDIPlusBrushData::wxGDIPlusBrushData( wxGraphicsRenderer* renderer )
 : wxGDIPlusPenBrushBaseData(renderer)
 {
-    Init();
 }
 
 wxGDIPlusBrushData::wxGDIPlusBrushData( wxGraphicsRenderer* renderer , const wxBrush &brush )
 : wxGDIPlusPenBrushBaseData(renderer)
 {
-    Init();
     if ( brush.GetStyle() == wxBRUSHSTYLE_SOLID)
     {
-        m_brush = new SolidBrush(wxColourToColor( brush.GetColour()));
+        m_brush = std::make_unique<SolidBrush>(wxColourToColor( brush.GetColour()));
     }
     else if ( brush.IsHatch() )
     {
@@ -1083,11 +1159,11 @@ wxGDIPlusBrushData::wxGDIPlusBrushData( wxGraphicsRenderer* renderer , const wxB
         default:
             style = HatchStyleHorizontal;
         }
-        m_brush = new HatchBrush
+        m_brush = std::make_unique<HatchBrush>
                       (
                         style,
                         wxColourToColor(brush.GetColour()),
-                        Color::Transparent
+                        Color(Color::Transparent)
                       );
     }
     else
@@ -1095,23 +1171,11 @@ wxGDIPlusBrushData::wxGDIPlusBrushData( wxGraphicsRenderer* renderer , const wxB
         wxBitmap* bmp = brush.GetStipple();
         if ( bmp && bmp->IsOk() )
         {
-            wxDELETE( m_image );
-            m_image = Bitmap::FromHBITMAP((HBITMAP)bmp->GetHBITMAP(),
-#if wxUSE_PALETTE
-                (HPALETTE)bmp->GetPalette()->GetHPALETTE()
-#else
-                nullptr
-#endif
-            );
-            m_brush = new TextureBrush(m_image);
+            m_image = CreateGDIPlusBitmap(*bmp);
+            m_brush = std::make_unique<TextureBrush>(m_image.get());
         }
     }
 }
-
-wxGDIPlusBrushData::~wxGDIPlusBrushData()
-{
-}
-
 
 //-----------------------------------------------------------------------------
 // Support for adding private fonts
@@ -1122,8 +1186,8 @@ wxGDIPlusBrushData::~wxGDIPlusBrushData()
 namespace
 {
 
-Gdiplus::PrivateFontCollection* gs_privateFonts = nullptr;
-Gdiplus::FontFamily* gs_pFontFamily = nullptr;
+std::unique_ptr<Gdiplus::PrivateFontCollection> gs_privateFonts;
+std::unique_ptr<Gdiplus::FontFamily[]> gs_pFontFamily;
 
 } // anonymous namespace
 
@@ -1153,7 +1217,7 @@ wxGDIPlusFontData::Init(const wxString& name,
 
         // We should find all the families, i.e. "found" should be "count".
         int found = 0;
-        gs_privateFonts->GetFamilies(count, gs_pFontFamily, &found);
+        gs_privateFonts->GetFamilies(count, gs_pFontFamily.get(), &found);
 
         for ( int j = 0 ; j < found; j++ )
         {
@@ -1165,7 +1229,7 @@ wxGDIPlusFontData::Init(const wxString& name,
                 // for private font because calling this method apparently is messing up something
                 // in the array of font families (m_privateFontFamily).
                 m_privateFontFamily = &gs_pFontFamily[j];
-                m_font = new Font(m_privateFontFamily, sizeInPixels, style, UnitPixel);
+                m_font = std::make_unique<Font>(m_privateFontFamily, sizeInPixels, style, UnitPixel);
 
                 break;
             }
@@ -1175,10 +1239,10 @@ wxGDIPlusFontData::Init(const wxString& name,
     if ( !m_font )
 #endif // wxUSE_PRIVATE_FONTS
     {
-        m_font = new Font(name.wc_str(), sizeInPixels, style, UnitPixel);
+        m_font = std::make_unique<Font>(name.wc_str(), sizeInPixels, style, UnitPixel);
     }
 
-    m_textBrush = textBrush;
+    m_textBrush.reset(textBrush);
 }
 
 wxGDIPlusFontData::wxGDIPlusFontData( wxGraphicsRenderer* renderer,
@@ -1224,17 +1288,6 @@ wxGDIPlusFontData::wxGDIPlusFontData(wxGraphicsRenderer* renderer,
     Init(name, sizeInPixels, style, brush);
 }
 
-wxGDIPlusFontData::~wxGDIPlusFontData()
-{
-    delete m_textBrush;
-    delete m_font;
-}
-
-// the built-in conversions functions create non-premultiplied bitmaps, while GDIPlus needs them in the
-// premultiplied format, therefore in the failing cases we create a new bitmap using the non-premultiplied
-// bytes as parameter, since there is no real copying of the data going in, only references are stored
-// m_helper has to be kept alive as well
-
 //-----------------------------------------------------------------------------
 // wxGDIPlusBitmapData implementation
 //-----------------------------------------------------------------------------
@@ -1242,118 +1295,19 @@ wxGDIPlusFontData::~wxGDIPlusFontData()
 wxGDIPlusBitmapData::wxGDIPlusBitmapData( wxGraphicsRenderer* renderer, Bitmap* bitmap ) :
     wxGraphicsBitmapData( renderer ), m_bitmap( bitmap )
 {
-    m_helper = nullptr;
 }
 
 wxGDIPlusBitmapData::wxGDIPlusBitmapData( wxGraphicsRenderer* renderer,
                         const wxBitmap &bmp) : wxGraphicsBitmapData( renderer )
 {
-    m_bitmap = nullptr;
-    m_helper = nullptr;
-
-    Bitmap* image = nullptr;
-    if ( bmp.GetMask() )
-    {
-        Bitmap* interim = new Bitmap((HBITMAP)bmp.GetHBITMAP(),
-#if wxUSE_PALETTE
-            (HPALETTE)bmp.GetPalette()->GetHPALETTE()
-#else
-            nullptr
-#endif
-        );
-        size_t width = interim->GetWidth();
-        size_t height = interim->GetHeight();
-        Rect bounds(0, 0, width, height);
-        if ( bmp.HasAlpha() && GetPixelFormatSize(interim->GetPixelFormat()) == 32 )
-        {
-            BitmapData data;
-
-            m_helper = interim;
-            m_helper->LockBits(&bounds, ImageLockModeRead, m_helper->GetPixelFormat(), &data);
-            image = new Bitmap(data.Width, data.Height, data.Stride, PixelFormat32bppPARGB, (BYTE*)data.Scan0);
-            m_helper->UnlockBits(&data);
-        }
-        else
-        {
-            image = interim->Clone(bounds, PixelFormat32bppPARGB);
-            delete interim;
-        }
-
-        // If there is a mask, set the alpha bytes in the target buffer to
-        // fully transparent or retain original value
-        Bitmap interimMask((HBITMAP)bmp.GetMask()->GetMaskBitmap(),nullptr);
-        wxASSERT(interimMask.GetPixelFormat() == PixelFormat1bppIndexed);
-
-        BitmapData dataMask ;
-        interimMask.LockBits(&bounds,ImageLockModeRead,
-            interimMask.GetPixelFormat(),&dataMask);
-
-        BitmapData imageData ;
-        image->LockBits(&bounds,ImageLockModeWrite, PixelFormat32bppPARGB, &imageData);
-
-        for ( size_t y = 0 ; y < height ; ++y)
-        {
-            BYTE maskPattern = 0;
-            BYTE maskByte = 0;
-            const BYTE* mask = reinterpret_cast<BYTE*>(dataMask.Scan0) + dataMask.Stride * y;
-            ARGB* dest = reinterpret_cast<ARGB*>(reinterpret_cast<BYTE*>(imageData.Scan0) + imageData.Stride * y);
-            for( size_t x = 0 ; x < width; ++x)
-            {
-                if ( x % 8 == 0)
-                {
-                    maskPattern = 0x80;
-                    maskByte = *mask++;
-                }
-                else
-                    maskPattern >>= 1;
-
-                if ( (maskByte & maskPattern) == 0 )
-                    *dest = 0x00000000;
-
-                dest++;
-            }
-        }
-
-        image->UnlockBits(&imageData);
-        interimMask.UnlockBits(&dataMask);
-    }
-    else
-    {
-        image = Bitmap::FromHBITMAP((HBITMAP)bmp.GetHBITMAP(),
-#if wxUSE_PALETTE
-            (HPALETTE)bmp.GetPalette()->GetHPALETTE()
-#else
-            nullptr
-#endif
-        );
-        if ( bmp.HasAlpha() && GetPixelFormatSize(image->GetPixelFormat()) == 32 )
-        {
-            size_t width = image->GetWidth();
-            size_t height = image->GetHeight();
-            Rect bounds(0,0,width,height);
-            static BitmapData data ;
-
-            m_helper = image ;
-            image = nullptr ;
-            m_helper->LockBits(&bounds, ImageLockModeRead,
-                m_helper->GetPixelFormat(),&data);
-
-            image = new Bitmap(data.Width, data.Height, data.Stride,
-                PixelFormat32bppPARGB , (BYTE*) data.Scan0);
-
-            m_helper->UnlockBits(&data);
-        }
-    }
-    if ( image )
-        m_bitmap = image;
+    m_bitmap = CreateGDIPlusBitmap(bmp);
 }
 
 #if wxUSE_IMAGE
 wxGDIPlusBitmapData::wxGDIPlusBitmapData(wxGraphicsRenderer* renderer, const wxImage& img)
     : wxGraphicsBitmapData(renderer)
 {
-    m_helper = nullptr;
-    m_bitmap = new Bitmap(img.GetWidth(), img.GetHeight(), img.HasAlpha() || img.HasMask() ? PixelFormat32bppPARGB : PixelFormat32bppRGB);
+    m_bitmap = std::make_unique<Bitmap>(img.GetWidth(), img.GetHeight(), img.HasAlpha() || img.HasMask() ? PixelFormat32bppPARGB : PixelFormat32bppRGB);
 
     UINT w = m_bitmap->GetWidth();
     UINT h = m_bitmap->GetHeight();
@@ -1457,12 +1411,6 @@ wxImage wxGDIPlusBitmapData::ConvertToImage() const
 
 #endif // wxUSE_IMAGE
 
-wxGDIPlusBitmapData::~wxGDIPlusBitmapData()
-{
-    delete m_bitmap;
-    delete m_helper;
-}
-
 //-----------------------------------------------------------------------------
 // wxGDIPlusPath implementation
 //-----------------------------------------------------------------------------
@@ -1474,14 +1422,9 @@ wxGDIPlusPathData::wxGDIPlusPathData(wxGraphicsRenderer* renderer, GraphicsPath*
     , m_figureStart(0.0, 0.0)
 {
     if ( path )
-        m_path = path;
+        m_path.reset(path);
     else
-        m_path = new GraphicsPath();
-}
-
-wxGDIPlusPathData::~wxGDIPlusPathData()
-{
-    delete m_path;
+        m_path = std::make_unique<GraphicsPath>();
 }
 
 wxGraphicsObjectRefData* wxGDIPlusPathData::Clone() const
@@ -1749,14 +1692,9 @@ wxGDIPlusMatrixData::wxGDIPlusMatrixData(wxGraphicsRenderer* renderer, Matrix* m
     : wxGraphicsMatrixData(renderer)
 {
     if ( matrix )
-        m_matrix = matrix ;
+        m_matrix.reset(matrix);
     else
-        m_matrix = new Matrix();
-}
-
-wxGDIPlusMatrixData::~wxGDIPlusMatrixData()
-{
-    delete m_matrix;
+        m_matrix = std::make_unique<Matrix>();
 }
 
 wxGraphicsObjectRefData *wxGDIPlusMatrixData::Clone() const
@@ -1856,7 +1794,7 @@ void wxGDIPlusMatrixData::TransformDistance( wxDouble *dx, wxDouble *dy ) const
 // returns the native representation
 void * wxGDIPlusMatrixData::GetNativeMatrix() const
 {
-    return m_matrix;
+    return m_matrix.get();
 }
 
 //-----------------------------------------------------------------------------
@@ -1866,13 +1804,13 @@ void * wxGDIPlusMatrixData::GetNativeMatrix() const
 class wxGDIPlusContext::OffsetHelper
 {
 public :
-    OffsetHelper(wxGDIPlusContext* gc, Graphics* gr, const wxGraphicsPen& pen)
+    OffsetHelper(wxGDIPlusContext* gc, Graphics& gr, const wxGraphicsPen& pen)
+        : m_gr(gr)
     {
         m_shouldOffset = gc->ShouldOffset();
         if (!m_shouldOffset)
             return;
 
-        m_gr = gr;
         m_offsetX = m_offsetY = 0.5f;
 
         const double width = static_cast<wxGDIPlusPenData*>(pen.GetRefData())->GetWidth();
@@ -1880,7 +1818,7 @@ public :
         {
             // For 1-pixel pen width, offset by half a device pixel
             Matrix matrix;
-            gr->GetTransform(&matrix);
+            m_gr.GetTransform(&matrix);
             const float f = float(gc->GetContentScaleFactor());
             PointF pt(f, f);
             matrix.TransformVectors(&pt);
@@ -1888,31 +1826,54 @@ public :
             m_offsetY /= pt.Y;
         }
 
-        gr->TranslateTransform(m_offsetX, m_offsetY);
+        m_gr.TranslateTransform(m_offsetX, m_offsetY);
     }
     ~OffsetHelper()
     {
         if (m_shouldOffset)
-            m_gr->TranslateTransform(-m_offsetX, -m_offsetY);
+            m_gr.TranslateTransform(-m_offsetX, -m_offsetY);
     }
 public :
-    Graphics* m_gr;
+    Graphics& m_gr;
     float m_offsetX, m_offsetY;
     bool m_shouldOffset;
 } ;
 
 wxGDIPlusContext::wxGDIPlusContext( wxGraphicsRenderer* renderer, HDC hdc, wxDouble width, wxDouble height   )
     : wxGraphicsContext(renderer)
-    , m_layoutDir((::GetLayout(hdc) & LAYOUT_RTL) ? wxLayout_RightToLeft : wxLayout_LeftToRight)
+    , m_layoutDir(::GetLayout(hdc))
 {
-    Init(new Graphics(hdc), width, height);
+    if ( IsRTL() )
+    {
+        // Mixing GDI+ with pure GDI calls on the same drawing may have
+        // unexpected results in RTL layout. i.e.: The final drawing may
+        // not be correctly mirrored on the destination DC. So we always
+        // perform drawing operations on an LTR HDC and a transformation
+        // matrix will be applied to this context to achieve the necessary
+        // mirroring effects.
+        ::SetLayout(hdc, 0);
+    }
+
+    Init(std::make_unique<Graphics>(hdc), width, height);
 }
 
 wxGDIPlusContext::wxGDIPlusContext( wxGraphicsRenderer* renderer, const wxDC& dc )
     : wxGraphicsContext(renderer, dc.GetWindow())
-    , m_layoutDir(dc.GetLayoutDirection())
+    , m_layoutDir(::GetLayout((HDC)dc.GetHandle()))
 {
     HDC hdc = (HDC) dc.GetHDC();
+
+    if ( IsRTL() )
+    {
+        // Mixing GDI+ with pure GDI calls on the same drawing may have
+        // unexpected results in RTL layout. i.e.: The final drawing may
+        // not be correctly mirrored on the destination DC. So we always
+        // perform drawing operations on an LTR HDC and a transformation
+        // matrix will be applied to this context to achieve the necessary
+        // mirroring effects.
+        ::SetLayout(hdc, 0);
+    }
+
     wxSize sz = dc.GetSize();
 
     // We don't set HDC origin at MSW level in wxDC because this limits it to
@@ -1927,48 +1888,51 @@ wxGDIPlusContext::wxGDIPlusContext( wxGraphicsRenderer* renderer, const wxDC& dc
     sx *= lsx;
     sy *= lsy;
     wxPoint org = dc.GetDeviceOrigin();
-    Matrix* m = new Matrix();
-    m->Translate(org.x / sx, org.y / sy);
+    Matrix m;
+    m.Translate(org.x / sx, org.y / sy);
 
-    Init(new Graphics(hdc), sz.x, sz.y, m);
+    Init(std::make_unique<Graphics>(hdc), sz.x, sz.y, &m);
 }
 
 wxGDIPlusContext::wxGDIPlusContext( wxGraphicsRenderer* renderer,
                                     HWND hwnd,
                                     wxWindow* window )
     : wxGraphicsContext(renderer, window)
-    , m_layoutDir((::GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) ? wxLayout_RightToLeft
-                                                                         : wxLayout_LeftToRight)
 {
+    if ( (::GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0 )
+    {
+        m_layoutDir = LAYOUT_RTL;
+    }
+
     RECT rect = wxGetWindowRect(hwnd);
-    Init(new Graphics(hwnd), rect.right - rect.left, rect.bottom - rect.top);
+    Init(std::make_unique<Graphics>(hwnd), rect.right - rect.left, rect.bottom - rect.top);
     m_enableOffset = true;
 }
 
 wxGDIPlusContext::wxGDIPlusContext( wxGraphicsRenderer* renderer, Graphics* gr  )
     : wxGraphicsContext(renderer)
 {
-    Init(gr, 0, 0);
+    Init(std::unique_ptr<Graphics>{gr}, 0, 0);
 }
 
 wxGDIPlusContext::wxGDIPlusContext(wxGraphicsRenderer* renderer)
     : wxGraphicsContext(renderer)
 {
-    // Derived class must call Init() later but just set m_context to nullptr for
-    // safety to avoid crashing in our dtor if Init() ends up not being called.
-    m_context = nullptr;
+    // Derived class must call Init() later.
 }
 
-void wxGDIPlusContext::Init(Graphics* graphics, int width, int height, const Matrix* inheritedTransform)
+void wxGDIPlusContext::Init(std::unique_ptr<Graphics> graphics,
+                            int width, int height,
+                            const Matrix* inheritedTransform)
 {
-    m_context = graphics;
+    m_context = std::move(graphics);
     m_state1 = 0;
     m_state2 = 0;
     m_width = width;
     m_height = height;
-    m_internalTransform = new Matrix();
+    m_internalTransform = std::make_unique<Matrix>();
 
-    if ( m_layoutDir == wxLayout_RightToLeft )
+    if ( IsRTL() )
     {
         m_context->ScaleTransform(-1, 1);
         m_context->TranslateTransform(-width, 0);
@@ -1981,13 +1945,12 @@ void wxGDIPlusContext::Init(Graphics* graphics, int width, int height, const Mat
     {
         m_context->MultiplyTransform(inheritedTransform);
     }
-    m_context->GetTransform(m_internalTransform);
+    m_context->GetTransform(m_internalTransform.get());
     wxASSERT(m_internalTransform->IsInvertible());
-    m_internalTransformInv = m_internalTransform->Clone();
+    m_internalTransformInv.reset(m_internalTransform->Clone());
     if ( m_internalTransformInv->Invert() != Gdiplus::Ok )
     {
-        delete m_internalTransformInv;
-        m_internalTransformInv = new Matrix();
+        m_internalTransformInv = std::make_unique<Matrix>();
     }
     m_state1 = m_context->Save();
     m_state2 = m_context->Save();
@@ -1995,13 +1958,17 @@ void wxGDIPlusContext::Init(Graphics* graphics, int width, int height, const Mat
 
 wxGDIPlusContext::~wxGDIPlusContext()
 {
-    delete m_internalTransform;
-    delete m_internalTransformInv;
+    if ( IsRTL() )
+    {
+        WXHDC hdc = GetNativeHDC();
+        ::SetLayout((HDC)hdc, m_layoutDir);
+        ReleaseNativeHDC(hdc);
+    }
+
     if ( m_context )
     {
         m_context->Restore( m_state2 );
         m_context->Restore( m_state1 );
-        delete m_context;
     }
 }
 
@@ -2047,7 +2014,7 @@ void wxGDIPlusContext::DrawRectangle( wxDouble x, wxDouble y, wxDouble w, wxDoub
     if (m_composition == wxCOMPOSITION_DEST)
         return;
 
-    OffsetHelper helper(this, m_context, m_pen);
+    OffsetHelper helper(this, *m_context, m_pen);
     Brush *brush = m_brush.IsNull() ? nullptr : ((wxGDIPlusBrushData*)m_brush.GetRefData())->GetGDIPlusBrush();
     Pen *pen = m_pen.IsNull() ? nullptr : ((wxGDIPlusPenData*)m_pen.GetGraphicsData())->GetGDIPlusPen();
 
@@ -2086,16 +2053,15 @@ void wxGDIPlusContext::StrokeLines( size_t n, const wxPoint2DDouble *points)
 
    if ( !m_pen.IsNull() )
    {
-        OffsetHelper helper(this, m_context, m_pen);
-       PointF *cpoints = new PointF[n];
+       OffsetHelper helper(this, *m_context, m_pen);
+       std::vector<PointF> cpoints(n);
        for (size_t i = 0; i < n; i++)
        {
            cpoints[i].X = static_cast<REAL>(points[i].m_x);
            cpoints[i].Y = static_cast<REAL>(points[i].m_y);
 
        } // for (size_t i = 0; i < n; i++)
-       m_context->DrawLines( ((wxGDIPlusPenData*)m_pen.GetGraphicsData())->GetGDIPlusPen() , cpoints , n ) ;
-       delete[] cpoints;
+       m_context->DrawLines( ((wxGDIPlusPenData*)m_pen.GetGraphicsData())->GetGDIPlusPen() , cpoints.data() , n ) ;
    }
 }
 
@@ -2104,8 +2070,8 @@ void wxGDIPlusContext::DrawLines( size_t n, const wxPoint2DDouble *points, wxPol
    if (m_composition == wxCOMPOSITION_DEST)
         return;
 
-    OffsetHelper helper(this, m_context, m_pen);
-    PointF* cpoints = new PointF[n + 1];
+    OffsetHelper helper(this, *m_context, m_pen);
+    std::vector<PointF> cpoints(n + 1);
     for (size_t i = 0; i < n; i++)
     {
         cpoints[i].X = static_cast<REAL>(points[i].m_x);
@@ -2113,16 +2079,15 @@ void wxGDIPlusContext::DrawLines( size_t n, const wxPoint2DDouble *points, wxPol
 
     } // for (int i = 0; i < n; i++)
     if ( !m_brush.IsNull() )
-        m_context->FillPolygon( ((wxGDIPlusBrushData*)m_brush.GetRefData())->GetGDIPlusBrush() , cpoints , n ,
+        m_context->FillPolygon( ((wxGDIPlusBrushData*)m_brush.GetRefData())->GetGDIPlusBrush() , cpoints.data() , n ,
                                 fillStyle == wxODDEVEN_RULE ? FillModeAlternate : FillModeWinding ) ;
     if ( !m_pen.IsNull() )
     {
         cpoints[n].X = cpoints[0].X;
         cpoints[n].Y = cpoints[0].Y;
         n++;
-        m_context->DrawLines( ((wxGDIPlusPenData*)m_pen.GetGraphicsData())->GetGDIPlusPen() , cpoints , n ) ;
+        m_context->DrawLines( ((wxGDIPlusPenData*)m_pen.GetGraphicsData())->GetGDIPlusPen() , cpoints.data() , n ) ;
     }
-    delete[] cpoints;
 }
 
 void wxGDIPlusContext::StrokePath( const wxGraphicsPath& path )
@@ -2132,7 +2097,7 @@ void wxGDIPlusContext::StrokePath( const wxGraphicsPath& path )
 
     if ( !m_pen.IsNull() )
     {
-        OffsetHelper helper(this, m_context, m_pen);
+        OffsetHelper helper(this, *m_context, m_pen);
         m_context->DrawPath( ((wxGDIPlusPenData*)m_pen.GetGraphicsData())->GetGDIPlusPen() , (GraphicsPath*) path.GetNativePath() );
     }
 }
@@ -2144,7 +2109,7 @@ void wxGDIPlusContext::FillPath( const wxGraphicsPath& path , wxPolygonFillMode 
 
     if ( !m_brush.IsNull() )
     {
-        OffsetHelper helper(this, m_context, m_pen);
+        OffsetHelper helper(this, *m_context, m_pen);
         ((GraphicsPath*) path.GetNativePath())->SetFillMode( fillStyle == wxODDEVEN_RULE ? FillModeAlternate : FillModeWinding);
         m_context->FillPath( ((wxGDIPlusBrushData*)m_brush.GetRefData())->GetGDIPlusBrush() ,
             (GraphicsPath*) path.GetNativePath());
@@ -2336,51 +2301,49 @@ void wxGDIPlusContext::DrawIcon( const wxIcon &icon, wxDouble x, wxDouble y, wxD
 
     Bitmap interim(iconInfo.hbmColor,nullptr);
 
-    Bitmap* image = nullptr ;
-
     // if it's not 32 bit, it doesn't have an alpha channel, note that since the conversion doesn't
     // work correctly, asking IsAlphaPixelFormat at this point fails as well
-    if( GetPixelFormatSize(interim.GetPixelFormat())!= 32 )
-    {
-        image = Bitmap::FromHICON(hIcon);
-    }
-    else
+    if( GetPixelFormatSize(interim.GetPixelFormat()) == 32 )
     {
         size_t width = interim.GetWidth();
         size_t height = interim.GetHeight();
         Rect bounds(0,0,width,height);
         BitmapData data ;
 
-        interim.LockBits(&bounds, ImageLockModeRead,
-            interim.GetPixelFormat(),&data);
-
-        bool hasAlpha = false;
-        for ( size_t yy = 0 ; yy < height && !hasAlpha ; ++yy)
+        if ( interim.LockBits(&bounds, ImageLockModeRead,
+                              interim.GetPixelFormat(), &data) == Ok )
         {
-            for( size_t xx = 0 ; xx < width && !hasAlpha; ++xx)
+            bool hasAlpha = false;
+            for ( size_t yy = 0 ; yy < height && !hasAlpha ; ++yy)
             {
-                ARGB *dest = (ARGB*)((BYTE*)data.Scan0 + data.Stride*yy + xx*4);
-                if ( ( *dest & Color::AlphaMask ) != 0 )
-                    hasAlpha = true;
+                for( size_t xx = 0 ; xx < width && !hasAlpha; ++xx)
+                {
+                    ARGB *dest = (ARGB*)((BYTE*)data.Scan0 + data.Stride*yy + xx*4);
+                    if ( ( *dest & Color::AlphaMask ) != 0 )
+                        hasAlpha = true;
+                }
             }
-        }
 
-        if ( hasAlpha )
-        {
-        image = new Bitmap(data.Width, data.Height, data.Stride,
-            PixelFormat32bppARGB , (BYTE*) data.Scan0);
-        }
-        else
-        {
-            image = Bitmap::FromHICON(hIcon);
-        }
+            if ( hasAlpha )
+            {
+                // This bitmap doesn't copy the data but uses the buffer of
+                // the locked interim bitmap, which is only guaranteed to
+                // remain valid until UnlockBits() is called, so draw it
+                // before doing this.
+                Bitmap image(data.Width, data.Height, data.Stride,
+                             PixelFormat32bppARGB, (BYTE*) data.Scan0);
+                m_context->DrawImage(&image,(REAL) x,(REAL) y,(REAL) w,(REAL) h) ;
+            }
 
-        interim.UnlockBits(&data);
+            interim.UnlockBits(&data);
+
+            if ( hasAlpha )
+                return;
+        }
     }
 
-    m_context->DrawImage(image,(REAL) x,(REAL) y,(REAL) w,(REAL) h) ;
-
-    delete image ;
+    std::unique_ptr<Bitmap> image(Bitmap::FromHICON(hIcon));
+    m_context->DrawImage(image.get(),(REAL) x,(REAL) y,(REAL) w,(REAL) h) ;
 }
 
 void wxGDIPlusContext::DoDrawText(const wxString& str,
@@ -2430,13 +2393,15 @@ void wxGDIPlusContext::GetTextExtent( const wxString &str, wxDouble *width, wxDo
         // from the cache instead.
         FontFamily* pPrivFontFamily = ((wxGDIPlusFontData*)m_font.GetRefData())->GetGDIPlusPrivateFontFamily();
         FontFamily* pffamily;
+        std::unique_ptr<FontFamily> pffamilyTemp;
         if ( pPrivFontFamily )
         {
             pffamily = pPrivFontFamily;
         }
         else
         {
-            pffamily = new FontFamily;
+            pffamilyTemp = std::make_unique<FontFamily>();
+            pffamily = pffamilyTemp.get();
             f->GetFamily(pffamily);
         }
 
@@ -2448,9 +2413,6 @@ void wxGDIPlusContext::GetTextExtent( const wxString &str, wxDouble *width, wxDo
         REAL rDescent = pffamily->GetCellDescent(style) * size / emHeight;
         REAL rAscent = pffamily->GetCellAscent(style) * size / emHeight;
         REAL rHeight = pffamily->GetLineSpacing(style) * size / emHeight;
-
-        if ( !pPrivFontFamily )
-            delete pffamily;
 
         if ( height && str.empty() )
             *height = rHeight;
@@ -2503,8 +2465,8 @@ void wxGDIPlusContext::GetPartialTextExtents(const wxString& text, wxArrayDouble
     size_t startPosition = 0;
     size_t remainder = len;
     const size_t maxSpan = 32;
-    CharacterRange* ranges = new CharacterRange[maxSpan] ;
-    Region* regions = new Region[maxSpan];
+    std::vector<CharacterRange> ranges(maxSpan);
+    std::vector<Region> regions(maxSpan);
 
     while( remainder > 0 )
     {
@@ -2515,21 +2477,18 @@ void wxGDIPlusContext::GetPartialTextExtents(const wxString& text, wxArrayDouble
             ranges[i].First = 0 ;
             ranges[i].Length = startPosition+i+1 ;
         }
-        strFormat.SetMeasurableCharacterRanges(span,ranges);
-        m_context->MeasureCharacterRanges(ws, -1 , f,layoutRect, &strFormat,span,regions) ;
+        strFormat.SetMeasurableCharacterRanges(span,ranges.data());
+        m_context->MeasureCharacterRanges(ws, -1 , f,layoutRect, &strFormat,span,regions.data()) ;
 
         RectF bbox ;
         for ( size_t i = 0 ; i < span ; ++i)
         {
-            regions[i].GetBounds(&bbox,m_context);
+            regions[i].GetBounds(&bbox,m_context.get());
             widths[startPosition+i] = bbox.Width;
         }
         remainder -= span;
         startPosition += span;
     }
-
-    delete[] ranges;
-    delete[] regions;
 }
 
 bool wxGDIPlusContext::ShouldOffset() const
@@ -2550,7 +2509,7 @@ bool wxGDIPlusContext::ShouldOffset() const
 
 void* wxGDIPlusContext::GetNativeContext()
 {
-    return m_context;
+    return m_context.get();
 }
 
 // concatenates this transform with the current transform of this context
@@ -2564,7 +2523,7 @@ void wxGDIPlusContext::SetTransform( const wxGraphicsMatrix& matrix )
 {
     // To get actual transformation we need to concatenate
     // given transformation with internal transformation.
-    m_context->SetTransform(m_internalTransform);
+    m_context->SetTransform(m_internalTransform.get());
     m_context->MultiplyTransform((Matrix*) matrix.GetNativeMatrix());
 }
 
@@ -2576,7 +2535,7 @@ wxGraphicsMatrix wxGDIPlusContext::GetTransform() const
     m_context->GetTransform(transformMatrix);
 
     // Don't expose internal transformations.
-    transformMatrix->Multiply(m_internalTransformInv, Gdiplus::MatrixOrderAppend);
+    transformMatrix->Multiply(m_internalTransformInv.get(), Gdiplus::MatrixOrderAppend);
     return matrix;
 }
 
@@ -2700,14 +2659,14 @@ void wxGDIPlusRenderer::Load()
         const size_t n = privateFonts.size();
         if ( n )
         {
-            gs_privateFonts = new Gdiplus::PrivateFontCollection();
+            gs_privateFonts = std::make_unique<Gdiplus::PrivateFontCollection>();
             for ( size_t i = 0 ; i < n; i++ )
             {
                 const wxString& fname = privateFonts[i];
                 gs_privateFonts->AddFontFile(fname.wc_str());
             }
 
-            gs_pFontFamily = new Gdiplus::FontFamily[n];
+            gs_pFontFamily.reset(new Gdiplus::FontFamily[n]);
         }
 #endif // wxUSE_PRIVATE_FONTS
     }
@@ -2725,11 +2684,8 @@ void wxGDIPlusRenderer::Unload()
 #if wxUSE_PRIVATE_FONTS
         if ( gs_privateFonts )
         {
-            delete gs_privateFonts;
-            gs_privateFonts = nullptr;
-
-            delete[] gs_pFontFamily;
-            gs_pFontFamily = nullptr;
+            gs_privateFonts.reset();
+            gs_pFontFamily.reset();
         }
 #endif // wxUSE_PRIVATE_FONTS
 

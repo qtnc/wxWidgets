@@ -48,8 +48,10 @@
 #endif
 
 #include "wx/private/aui.h"
+#include "wx/private/colour.h"
 
-#include <math.h>
+wxIMPLEMENT_ABSTRACT_CLASS(wxAuiDockArt, wxObject);
+wxIMPLEMENT_CLASS(wxAuiDefaultDockArt, wxAuiDockArt);
 
 wxColor wxAuiLightContrastColour(const wxColour& c)
 {
@@ -61,27 +63,6 @@ wxColor wxAuiLightContrastColour(const wxColour& c)
         amount = 160;
 
     return c.ChangeLightness(amount);
-}
-
-inline float wxAuiGetSRGB(float r) {
-    return r <= 0.03928f ? r / 12.92f : std::pow((r + 0.055f) / 1.055f, 2.4f);
-}
-
-float wxAuiGetRelativeLuminance(const wxColour& c)
-{
-    // based on https://www.w3.org/TR/2008/REC-WCAG20-20081211/#relativeluminancedef
-    return
-        0.2126f * wxAuiGetSRGB(c.Red()   / 255.0f) +
-        0.7152f * wxAuiGetSRGB(c.Green() / 255.0f) +
-        0.0722f * wxAuiGetSRGB(c.Blue()  / 255.0f);
-}
-
-float wxAuiGetColourContrast(const wxColour& c1, const wxColour& c2)
-{
-    // based on https://www.w3.org/TR/UNDERSTANDING-WCAG20/visual-audio-contrast7.html
-    float L1 = wxAuiGetRelativeLuminance(c1);
-    float L2 = wxAuiGetRelativeLuminance(c2);
-    return L1 > L2 ? (L1 + 0.05f) / (L2 + 0.05f) : (L2 + 0.05f) / (L1 + 0.05f);
 }
 
 #ifdef wxHAS_SVG
@@ -166,10 +147,10 @@ static void DrawGradientRectangle(wxDC& dc,
 
 wxString wxAuiChopText(wxDC& dc, const wxString& text, int max_size)
 {
-    wxCoord x,y;
+    wxCoord x;
 
     // first check if the text fits with no problems
-    dc.GetTextExtent(text, &x, &y);
+    dc.GetTextExtent(text, &x, nullptr);
     if (x <= max_size)
         return text;
 
@@ -180,7 +161,7 @@ wxString wxAuiChopText(wxDC& dc, const wxString& text, int max_size)
         wxString s = text.Left(i);
         s += wxT("...");
 
-        dc.GetTextExtent(s, &x, &y);
+        dc.GetTextExtent(s, &x, nullptr);
         if (x > max_size)
             break;
 
@@ -756,8 +737,8 @@ void wxAuiDefaultDockArt::DrawCaption(wxDC& dc,
         dc.SetTextForeground(m_inactiveCaptionTextColour);
 
 
-    wxCoord w,h;
-    dc.GetTextExtent(wxT("ABCDEFHXfgkj"), &w, &h);
+    wxCoord h;
+    dc.GetTextExtent(wxT("ABCDEFHXfgkj"), nullptr, &h);
 
     wxRect clip_rect = rect;
     clip_rect.width -= window->FromDIP(3); // text offset

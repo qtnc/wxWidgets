@@ -72,7 +72,7 @@ public:
 
     wxWindowMode GetModality() const override;
 
-#if wxOSX_USE_COCOA
+#if wxOSX_USE_COCOA_OR_IPHONE
     virtual void ModalFinishedCallback(void* WXUNUSED(panel), int WXUNUSED(returnCode)) {}
 #endif
 
@@ -82,6 +82,11 @@ protected:
 
     // end window modal dialog.
     void EndWindowModal();
+
+#if wxOSX_USE_COCOA
+    // Finish a native panel shown as a sheet before notifying the caller.
+    void OSXFinishModalSheet(WXWindow sheet);
+#endif
 
     // mac also takes command-period as cancel
     virtual bool IsEscapeKey(const wxKeyEvent& event) override;

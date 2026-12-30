@@ -76,9 +76,11 @@
 
 #include "wx/msw/private.h"
 #include "wx/msw/private/darkmode.h"
+#include "wx/msw/private/imm.h"
 #include "wx/msw/private/keyboard.h"
 #include "wx/msw/private/metrics.h"
 #include "wx/msw/private/paint.h"
+#include "wx/msw/private/power.h"
 #include "wx/msw/private/winstyle.h"
 #include "wx/msw/dcclient.h"
 #include "wx/msw/seh.h"
@@ -93,6 +95,10 @@
     #include "wx/caret.h"
 #endif // wxUSE_CARET
 
+#if wxUSE_CONTROLS
+    #include "wx/control.h"
+#endif // wxUSE_CONTROLS
+
 #if wxUSE_SPINCTRL
     #include "wx/spinctrl.h"
 #endif // wxUSE_SPINCTRL
@@ -104,15 +110,12 @@
 
 #include <string.h>
 
-#include <imm.h>
 #include <shellapi.h>
 #include <mmsystem.h>
 
 #include <windowsx.h>
 
-#if wxUSE_UXTHEME
-    #include "wx/msw/uxtheme.h"
-#endif
+#include "wx/msw/uxtheme.h"
 
 #ifndef MAPVK_VK_TO_CHAR
     // Contrary to MS claims that this is present starting with Win2k, it is
@@ -140,12 +143,10 @@ extern wxMenu *wxCurrentPopupMenu;
 extern wxPopupWindow* wxCurrentPopupWindow;
 #endif // wxUSE_POPUPWIN
 
-#if wxUSE_UXTHEME
 // This is a hack used by the owner-drawn wxButton implementation to ensure
 // that the brush used for erasing its background is correctly aligned with the
 // control.
 wxWindowMSW *wxWindowBeingErased = nullptr;
-#endif // wxUSE_UXTHEME
 
 // Set to the key code of the pressed key if we need to ignore it but couldn't
 // return 1 from the keyboard hook because we had to leave the IME edit this
@@ -206,6 +207,31 @@ bool gs_insideCaptureChanged = false;
 // getting another WM_ENDSESSION when dispatching messages happening during
 // their destruction.
 bool gs_gotEndSession = false;
+
+// Characters outside of the BMP are sent to us in 2 WM_CHAR messages
+// containing the high and low surrogates of their UTF-16 representation.
+inline bool IsHighSurrogate(WXWPARAM wParam)
+{
+    return wParam >= 0xd800 && wParam < 0xdc00;
+}
+
+inline bool IsLowSurrogate(WXWPARAM wParam)
+{
+    return wParam >= 0xdc00 && wParam < 0xe000;
+}
+
+inline wxUniChar MakeFromSurrogates(WXWPARAM high, WXWPARAM low)
+{
+    return wxUniChar(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00));
+}
+
+// High surrogate from the last WM_CHAR message if we're waiting for the low
+// surrogate following it or 0 otherwise.
+WXWPARAM gs_pendingHighSurrogate = 0;
+
+// Set to true while resending WM_CHAR with the high surrogate to let the
+// default window procedure process it, see wxWindowMSW::HandleChar().
+bool gs_resendingHighSurrogate = false;
 
 } // anonymous namespace
 
@@ -299,19 +325,11 @@ static bool wxIsTouchEventMSW()
     return (::GetMessageExtraInfo() & SIGNATURE_MASK) == MI_WP_SIGNATURE;
 }
 
-// ---------------------------------------------------------------------------
-// event tables
-// ---------------------------------------------------------------------------
-
 // in wxUniv/MSW this class is abstract because it doesn't have DoPopupMenu()
 // method
 #ifdef __WXUNIVERSAL__
     wxIMPLEMENT_ABSTRACT_CLASS(wxWindowMSW, wxWindowBase);
 #endif // __WXUNIVERSAL__
-
-wxBEGIN_EVENT_TABLE(wxWindowMSW, wxWindowBase)
-    EVT_SYS_COLOUR_CHANGED(wxWindowMSW::OnSysColourChanged)
-wxEND_EVENT_TABLE()
 
 // ===========================================================================
 // implementation
@@ -1230,6 +1248,97 @@ wxWindowMSW::AdjustForLayoutDirection(wxCoord x,
     return x;
 }
 
+// ----------------------------------------------------------------------------
+// input method support
+// ----------------------------------------------------------------------------
+
+/* static */
+const wxIMMFunctions& wxIMMFunctions::Get()
+{
+    static const wxIMMFunctions s_imm;
+    return s_imm;
+}
+
+wxIMMFunctions::wxIMMFunctions()
+{
+    wxLoadedDLL dllImm32("imm32.dll");
+    if ( !dllImm32.IsLoaded() )
+        return;
+
+#define wxINIT_IMM_FUNC(name) \
+    name = (Imm ## name ## _t)dllImm32.RawGetSymbol("Imm" #name); \
+    if ( !name ) \
+        return
+
+    wxINIT_IMM_FUNC(AssociateContextEx);
+    wxINIT_IMM_FUNC(DisableIME);
+    wxINIT_IMM_FUNC(GetContext);
+    wxINIT_IMM_FUNC(GetOpenStatus);
+    wxINIT_IMM_FUNC(ReleaseContext);
+    wxINIT_IMM_FUNC(SetCompositionFontW);
+    wxINIT_IMM_FUNC(SetCompositionWindow);
+    wxINIT_IMM_FUNC(SetCandidateWindow);
+
+#undef wxINIT_IMM_FUNC
+
+    m_ok = true;
+}
+
+namespace
+{
+
+// Position the IME windows at the location returned by the window
+// GetInputMethodCursorRect(), if it returns anything.
+void wxPositionIMEWindows(const wxWindowMSW* win)
+{
+    const wxRect rect = win->GetInputMethodCursorRect();
+    if ( rect.IsEmpty() )
+        return;
+
+    wxIMCContext hIMC(GetHwndOf(win));
+    if ( !hIMC )
+        return;
+
+    const wxIMMFunctions& imm = wxIMMFunctions::Get();
+
+    // Show the composition string at the start of the rectangle...
+    COMPOSITIONFORM cf = {};
+    cf.dwStyle = CFS_POINT;
+    cf.ptCurrentPos.x = rect.x;
+    cf.ptCurrentPos.y = rect.y;
+    imm.SetCompositionWindow(hIMC, &cf);
+
+    // ... and the candidates list below it, without covering it.
+    CANDIDATEFORM cand = {};
+    cand.dwIndex = 0;
+    cand.dwStyle = CFS_EXCLUDE;
+    cand.ptCurrentPos.x = rect.x;
+    cand.ptCurrentPos.y = rect.y + rect.height;
+    cand.rcArea.left = rect.x;
+    cand.rcArea.top = rect.y;
+    cand.rcArea.right = rect.x + rect.width;
+    cand.rcArea.bottom = rect.y + rect.height;
+    imm.SetCandidateWindow(hIMC, &cand);
+}
+
+} // anonymous namespace
+
+void wxWindowMSW::DoEnableInputMethod(bool enable)
+{
+    // If the window hasn't been created yet, this will be done in
+    // SubclassWin() when it is.
+    if ( !m_hWnd )
+        return;
+
+    const wxIMMFunctions& imm = wxIMMFunctions::Get();
+    if ( !imm.IsOk() )
+        return;
+
+    // Passing null IMC handle disables IME with the default flags and is
+    // completely ignored with IACE_DEFAULT which restores the default IME.
+    imm.AssociateContextEx(GetHwnd(), nullptr, enable ? IACE_DEFAULT : 0);
+}
+
 // ---------------------------------------------------------------------------
 // subclassing
 // ---------------------------------------------------------------------------
@@ -1266,6 +1375,10 @@ void wxWindowMSW::SubclassWin(WXHWND hWnd)
         // simply check m_oldWndProc
         m_oldWndProc = nullptr;
     }
+
+    // Input method may have been disabled before the window was created.
+    if ( !IsInputMethodEnabled() )
+        DoEnableInputMethod(false);
 
     // we're officially created now, send the event
     wxWindowCreateEvent event((wxWindow *)this);
@@ -1466,21 +1579,11 @@ wxBorder wxWindowMSW::DoTranslateBorder(wxBorder border) const
 {
     if (border == wxBORDER_THEME)
     {
-        // In dark mode the standard sunken border is too bright, so prefer
-        // using a simple(r) and darker border instead.
-        //
-        // And themed borders don't look good either in dark mode, so don't
-        // use them in it.
-        if ( wxMSWDarkMode::IsActive() )
-            return wxBORDER_SIMPLE;
-
-#if wxUSE_UXTHEME
         if (CanApplyThemeBorder())
         {
             if ( wxUxThemeIsActive() )
                 return wxBORDER_THEME;
         }
-#endif // wxUSE_UXTHEME
 
         return wxBORDER_SUNKEN;
     }
@@ -1497,7 +1600,10 @@ WXDWORD wxWindowMSW::MSWGetStyle(long flags, WXDWORD *exstyle) const
     // wxTopLevelWindow) should remove WS_CHILD in their MSWGetStyle()
     WXDWORD style = WS_CHILD;
 
-    if ( !IsThisEnabled() )
+    // For creation, check not only the enable state of this window, but also
+    // its parent hierarchy when setting this style, as any disabled parent
+    // logically disables this window.
+    if ( !IsEnabled() )
         style |= WS_DISABLED;
 
     // using this flag results in very significant reduction in flicker,
@@ -1559,10 +1665,6 @@ WXDWORD wxWindowMSW::MSWGetStyle(long flags, WXDWORD *exstyle) const
                 *exstyle |= WS_EX_CLIENTEDGE;
                 style &= ~WS_BORDER;
                 break;
-
-//            case wxBORDER_DOUBLE:
-//                *exstyle |= WS_EX_DLGMODALFRAME;
-//                break;
         }
 
         // wxUniv doesn't use Windows dialog navigation functions at all
@@ -2273,23 +2375,20 @@ void wxWindowMSW::DoSetClientSize(int width, int height)
     }
 }
 
-wxSize wxWindowMSW::GetWindowBorderSize() const
+int wxWindowMSW::MSWGetBorderThickness() const
 {
-    wxCoord border;
     switch ( GetBorder() )
     {
         case wxBORDER_STATIC:
         case wxBORDER_SIMPLE:
-            border = 1;
-            break;
+            return 1;
 
         case wxBORDER_SUNKEN:
         case wxBORDER_THEME:
-            border = 2;
-            break;
+            return 2;
 
         case wxBORDER_RAISED:
-            border = 3;
+            return 3;
             break;
 
         default:
@@ -2297,9 +2396,13 @@ wxSize wxWindowMSW::GetWindowBorderSize() const
             wxFALLTHROUGH;
 
         case wxBORDER_NONE:
-            border = 0;
+            return 0;
     }
+}
 
+wxSize wxWindowMSW::GetWindowBorderSize() const
+{
+    const auto border = MSWGetBorderThickness();
     return 2*wxSize(border, border);
 }
 
@@ -2538,8 +2641,7 @@ WXLRESULT wxWindowMSW::MSWDefWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM l
     // pressed into account.
     if ( nMsg == WM_CHAR )
     {
-        wxKeyEvent event(CreateCharEvent(wxEVT_AFTER_CHAR, wParam, lParam));
-        HandleWindowEvent(event);
+        SendAfterCharEvent(wParam, lParam);
     }
 
     return rc;
@@ -2761,6 +2863,40 @@ bool wxWindowMSW::MSWTranslateMessage(WXMSG* pMsg)
 bool wxWindowMSW::MSWShouldPreProcessMessage(WXMSG* WXUNUSED(msg))
 {
     // We don't have any reason to not preprocess messages at this level.
+    return true;
+}
+
+bool wxWindowMSW::MSWShouldUseAcceleratorForKey(const WXMSG* pMsg)
+{
+#if wxUSE_ACCEL
+    const MSG* const msg = reinterpret_cast<const MSG*>(pMsg);
+
+    // Only the key presses can be used as accelerators.
+    if ( msg->message != WM_KEYDOWN && msg->message != WM_SYSKEYDOWN )
+        return true;
+
+    const auto event(CreateKeyEvent(wxEVT_KEY_DOWN, msg->wParam, msg->lParam));
+
+    // Check if this key is used by some of accelerators we define.
+    wxAcceleratorEntry entry;
+    if ( !FindAcceleratorForKey(event, entry, nullptr /* don't need owner */) )
+    {
+        // It isn't, let it be translated/processed normally.
+        return true;
+    }
+
+    // Ask the application if it wants to process this key normally.
+    if ( !ShouldUseAcceleratorForKey(event,
+                                     entry.GetCommand(),
+                                     entry.GetMenuItem()) )
+    {
+        // The application wants to handle it, so skip the default processing.
+        return false;
+    }
+#else // !wxUSE_ACCEL
+    wxUnusedVar(pMsg);
+#endif // wxUSE_ACCEL/!wxUSE_ACCEL
+
     return true;
 }
 
@@ -3067,18 +3203,10 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
         case WM_MOVING:
             {
                 LPRECT pRect = (LPRECT)lParam;
-                wxRect rect;
-                rect.SetLeft(pRect->left);
-                rect.SetTop(pRect->top);
-                rect.SetRight(pRect->right);
-                rect.SetBottom(pRect->bottom);
+                wxRect rect = wxRectFromRECT(*pRect);
                 processed = HandleMoving(rect);
-                if (processed) {
-                    pRect->left = rect.GetLeft();
-                    pRect->top = rect.GetTop();
-                    pRect->right = rect.GetRight();
-                    pRect->bottom = rect.GetBottom();
-                }
+                if ( processed )
+                    wxCopyRectToRECT(rect, *pRect);
             }
             break;
 
@@ -3097,18 +3225,10 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
         case WM_SIZING:
             {
                 LPRECT pRect = (LPRECT)lParam;
-                wxRect rect;
-                rect.SetLeft(pRect->left);
-                rect.SetTop(pRect->top);
-                rect.SetRight(pRect->right);
-                rect.SetBottom(pRect->bottom);
+                wxRect rect = wxRectFromRECT(*pRect);
                 processed = HandleSizing(rect);
-                if (processed) {
-                    pRect->left = rect.GetLeft();
-                    pRect->top = rect.GetTop();
-                    pRect->right = rect.GetRight();
-                    pRect->bottom = rect.GetBottom();
-                }
+                if ( processed )
+                    wxCopyRectToRECT(rect, *pRect);
             }
             break;
 
@@ -3397,7 +3517,11 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
                 // The key was handled in the EVT_KEY_DOWN and handling
                 // a key in an EVT_KEY_DOWN handler is meant, by
                 // design, to prevent EVT_CHARs from happening
-                m_lastKeydownProcessed = false;
+                //
+                // Note that if this is a high surrogate, we need to also
+                // ignore the low surrogate which will follow it.
+                if ( !IsHighSurrogate(wParam) )
+                    m_lastKeydownProcessed = false;
                 processed = true;
             }
             else
@@ -3411,6 +3535,8 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
             // entry window instead of e.g. closing the dialog for which the
             // IME is used (and losing all the changes in the IME window).
             gs_modalEntryWindowCount++;
+
+            wxPositionIMEWindows(this);
             break;
 
         case WM_IME_ENDCOMPOSITION:
@@ -3521,6 +3647,12 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
             processed = HandleTouch(wParam, lParam);
             break;
 
+        case WM_POINTERDOWN:
+        case WM_POINTERUP:
+        case WM_POINTERUPDATE:
+            processed = HandlePointer(message, wParam, lParam);
+            break;
+
         // CTLCOLOR messages are sent by children to query the parent for their
         // colors
         case WM_CTLCOLORMSGBOX:
@@ -3557,7 +3689,21 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
             break;
 
         case WM_SETTINGCHANGE:
-            processed = HandleSettingChange(wParam, lParam);
+            // Check for the special case of the message which notifies about
+            // the colours change.
+            if ( wxIsSystemColourChange(lParam) )
+            {
+                // When switching between light and dark modes, Windows normally
+                // sends two WM_SETTINGCHANGE messages with "ImmersiveColorSet",
+                // one before and one after. Sometimes the second message does not
+                // appear. To guarantee we process at least one system colour
+                // change event after the switch, defer processing this message
+                // until after the switch.
+                ::PostMessage(m_hWnd, WM_SYSCOLORCHANGE, 0, 0);
+                processed = true;
+            }
+            else
+                processed = HandleSettingChange(wParam, lParam);
             break;
 
         case WM_QUERYNEWPALETTE:
@@ -3652,13 +3798,22 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
 
                 // WM_HELP doesn't use lParam under CE
                 HELPINFO* info = (HELPINFO*) lParam;
+
+                // WM_HELP is sent both when F1 is pressed and when the "?"
+                // title bar button is used, so check the key state to find out
+                // which one it was.
+                const wxHelpEvent::Origin origin = wxGetKeyState(WXK_F1)
+                                            ? wxHelpEvent::Origin_Keyboard
+                                            : wxHelpEvent::Origin_HelpButton;
+
                 if ( info->iContextType == HELPINFO_WINDOW )
                 {
                     wxHelpEvent helpEvent
                                 (
                                     wxEVT_HELP,
                                     GetId(),
-                                    wxPoint(info->MousePos.x, info->MousePos.y)
+                                    wxPoint(info->MousePos.x, info->MousePos.y),
+                                    origin
                                 );
 
                     helpEvent.SetEventObject(this);
@@ -3666,7 +3821,8 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
                 }
                 else if ( info->iContextType == HELPINFO_MENUITEM )
                 {
-                    wxHelpEvent helpEvent(wxEVT_HELP, info->iCtrlId);
+                    wxHelpEvent helpEvent(wxEVT_HELP, info->iCtrlId,
+                                          wxDefaultPosition, origin);
                     helpEvent.SetEventObject(this);
                     HandleWindowEvent(helpEvent);
 
@@ -3781,8 +3937,8 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
             }
             break;
 
-#if wxUSE_POPUPWIN
         case WM_NCACTIVATE:
+#if wxUSE_POPUPWIN
             // When we're losing activation to our own popup window, we want to
             // retain the "active" appearance of the title bar, as dropping
             // down a combobox popup shouldn't deactivate the window containing
@@ -3797,13 +3953,30 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
                 rc.result = MSWDefWindowProc(message, TRUE, lParam);
                 processed = true;
             }
-            break;
 #endif
 
-#if wxUSE_UXTHEME
+#ifndef __WXUNIVERSAL__
+            // If top level window, paint the scroll bar corner. We need this
+            // because a change in activation does not always result in
+            // a WM_NCPAINT message.
+            if ( IsTopLevel() && wxMSWDarkMode::IsActive()  )
+            {
+                const long style = ::GetWindowLong(m_hWnd, GWL_STYLE);
+                if ( (style & WS_HSCROLL) && (style & WS_VSCROLL) )
+                {
+                    rc.result = MSWDefWindowProc(message, wParam, lParam);
+                    processed = true;
+                    wxMSWImpl::PaintScrollBarCorner(this);
+                }
+            }
+#endif
+            break;
+
         // If we want the default themed border then we need to draw it ourselves
         case WM_NCCALCSIZE:
             {
+                // The default handling for this message is proper for all
+                // border styles except wxBORDER_THEME.
                 if (DoTranslateBorder(GetBorder()) == wxBORDER_THEME)
                 {
                     // first ask the widget to calculate the border size
@@ -3823,98 +3996,106 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
                     {
                         rect = (RECT *)lParam;
                     }
-
-                    wxUxThemeHandle hTheme((const wxWindow *)this, L"EDIT");
-
-                    // There is no need to initialize rcClient: either it will
-                    // be done by GetThemeBackgroundContentRect() or we'll do
-                    // it below if it fails.
-                    RECT rcClient;
-
-                    ClientHDC hdc(GetHwnd());
-
-                    if ( ::GetThemeBackgroundContentRect
-                                (
-                                 hTheme,
-                                 hdc,
-                                 EP_EDITTEXT,
-                                 IsEnabled() ? ETS_NORMAL : ETS_DISABLED,
-                                 rect,
-                                 &rcClient) != S_OK )
-                    {
-                        // If GetThemeBackgroundContentRect() failed, as can
-                        // happen with at least some custom themes, just use
-                        // the original client rectangle.
-                        rcClient = *rect;
-                    }
-
-                    InflateRect(&rcClient, -1, -1);
-                    if (wParam)
-                        csparam->rgrc[0] = rcClient;
-                    else
-                        *((RECT*)lParam) = rcClient;
-
-                    // WVR_REDRAW triggers a bug whereby child windows are moved up and left,
-                    // so don't use.
-                    // rc.result = WVR_REDRAW;
+                    const auto thickness = MSWGetBorderThickness();
+                    InflateRect(rect, -thickness, -thickness);
                 }
             }
             break;
 
         case WM_NCPAINT:
             {
-                if (DoTranslateBorder(GetBorder()) == wxBORDER_THEME)
+                // Determine whether we should draw a border.
+                bool drawBorder = false;
+                wxBorder rawBorder = GetBorder();
+                wxBorder border = DoTranslateBorder(rawBorder);
+                switch ( border )
                 {
-                    // first ask the widget to paint its non-client area, such as scrollbars, etc.
-                    rc.result = MSWDefWindowProc(message, wParam, lParam);
+                    case wxBORDER_THEME:
+                        drawBorder = true;
+                        break;
+
+                    case wxBORDER_STATIC:
+                    case wxBORDER_RAISED:
+                        // In dark mode, explicitly draw these border styles because
+                        // the default drawing uses light mode colours.
+                        drawBorder = wxMSWDarkMode::IsActive();
+                        break;
+
+                    case wxBORDER_SUNKEN:
+                        // In dark mode, explicitly draw the border unless the window
+                        // draws a good border itself. When the window draws a good
+                        // border, DoTranslateBorder() translates wxBORDER_THEME to
+                        // wxBORDER_SUNKEN.
+                        drawBorder = wxMSWDarkMode::IsActive() &&
+                            MSWShouldDrawDarkThemeBorder();
+                        break;
+
+                    case wxBORDER_NONE:
+                    case wxBORDER_SIMPLE:
+                    default:
+                        break;
+                }
+
+                if ( drawBorder )
+                {
+                    // Have the window draw its scrollbars, if any. To avoid flicker,
+                    // prevent the border from being drawn by specifing a clipping
+                    // region with everything inside the border. For simplicity,
+                    // ignore any existing clipping region in the wParam argument.
+                    RECT rcClip;
+                    ::GetWindowRect(m_hWnd, &rcClip);
+                    const auto thickness = MSWGetBorderThickness();
+                    ::InflateRect(&rcClip, -thickness, -thickness);
+                    AutoHRGN cliprgn = ::CreateRectRgnIndirect(&rcClip);
+                    rc.result = MSWDefWindowProc(message, (WXWPARAM)(HRGN)cliprgn, lParam);
                     processed = true;
 
-                    wxUxThemeHandle hTheme((const wxWindow *)this, L"EDIT");
                     wxWindowDC dc((wxWindow *)this);
-                    wxMSWDCImpl *impl = (wxMSWDCImpl*) dc.GetImpl();
 
-                    // Clip the DC so that you only draw on the non-client area
-                    RECT rcBorder;
-                    wxCopyRectToRECT(GetSize(), rcBorder);
-
+                    // Exclude the client area and any scroll bars.
                     RECT rcClient;
-
-                    const int nState = IsEnabled() ? ETS_NORMAL : ETS_DISABLED;
-
-                    if ( ::GetThemeBackgroundContentRect
-                                (
-                                 hTheme,
-                                 GetHdcOf(*impl),
-                                 EP_EDITTEXT,
-                                 nState,
-                                 &rcBorder,
-                                 &rcClient
-                                ) != S_OK )
-                    {
-                        // As above in WM_NCCALCSIZE, fall back on something
-                        // reasonable for themes which don't implement this
-                        // function.
-                        rcClient = rcBorder;
-                    }
-
-                    InflateRect(&rcClient, -1, -1);
-
-                    ::ExcludeClipRect(GetHdcOf(*impl), rcClient.left, rcClient.top,
+                    wxCopyRectToRECT(GetSize(), rcClient);
+                    InflateRect(&rcClient, -thickness, -thickness);
+                    HDC hdc = dc.GetHDC();
+                    ::ExcludeClipRect(hdc, rcClient.left, rcClient.top,
                                       rcClient.right, rcClient.bottom);
 
-                    // Make sure the background is in a proper state
-                    if (::IsThemeBackgroundPartiallyTransparent(hTheme, EP_EDITTEXT, nState))
+                    // Draw the border.
+                    if ( rawBorder == wxBORDER_THEME )
+                        MSWDrawThemeBorder(hdc);
+                    else
                     {
-                        ::DrawThemeParentBackground(GetHwnd(), GetHdcOf(*impl), &rcBorder);
+                        // In dark mode, draw a simple border for all the 3D border styles.
+                        wxASSERT(wxMSWDarkMode::IsActive());
+                        wxWindowMSW::MSWDrawThemeBorder(hdc);
                     }
-
-                    // Draw the border
-                    hTheme.DrawBackground(GetHdcOf(*impl), rcBorder, EP_EDITTEXT, nState);
                 }
+
+                // In dark mode the corner between the two scrollbars is not
+                // drawn in the correct colour by Windows, so we need to paint
+                // it ourselves.
+                //
+                // Don't do it in wxUniv which doesn't support wxMSW dark mode.
+#ifndef __WXUNIVERSAL__
+                if ( wxMSWDarkMode::IsActive() )
+                {
+                    const long style = ::GetWindowLong(GetHwnd(), GWL_STYLE);
+
+                    if ( (style & WS_HSCROLL) && (style & WS_VSCROLL) )
+                    {
+                        // MSWDefWindowProc() may have been already called above.
+                        if ( !processed )
+                        {
+                            rc.result = MSWDefWindowProc(message, wParam, lParam);
+                            processed = true;
+                        }
+
+                        wxMSWImpl::PaintScrollBarCorner(this);
+                    }
+                }
+#endif // !__WXUNIVERSAL__
             }
             break;
-
-#endif // wxUSE_UXTHEME
 
         default:
             // try a custom message handler
@@ -3932,6 +4113,43 @@ wxWindowMSW::MSWHandleMessage(WXLRESULT *result,
     *result = rc.result;
 
     return true;
+}
+
+// Draw a simple generic border.
+void wxWindowMSW::MSWDrawThemeBorder(WXHDC hdc)
+{
+    RECT rcBorder;
+    wxCopyRectToRECT(GetSize(), rcBorder);
+
+    if ( wxMSWDarkMode::IsActive() )
+    {
+        // There does not seem to be a theme class that draws a good
+        // border on all supported versions of Windows. Manually draw a
+        // 1-pixel thick border.
+        AutoHBRUSH brushBorder(wxMSWDarkMode::GetBorderPen().GetColour().GetPixel());
+        ::FrameRect(hdc, &rcBorder, brushBorder);
+        // Draw the background with consecutively smaller 1-pixel thick
+        // rectangles.
+        AutoHBRUSH brushBg(GetBackgroundColour().GetPixel());
+        const auto thickness = MSWGetBorderThickness();
+        for (int count = 1; count < thickness; count++)
+        {
+            ::InflateRect(&rcBorder, -1, -1);
+            ::FrameRect(hdc, &rcBorder, brushBg);
+        }
+    }
+    else
+    {
+        // The EDIT class gives a good general purpose border in light mode.
+        wxUxThemeHandle hTheme(this, L"EDIT");
+        // Make sure the background is in a proper state
+        if (::IsThemeBackgroundPartiallyTransparent(hTheme, EP_EDITTEXT, ETS_NORMAL))
+        {
+            ::DrawThemeParentBackground(m_hWnd, hdc, &rcBorder);
+        }
+        // Draw the border
+        hTheme.DrawBackground(hdc, rcBorder, EP_EDITTEXT, ETS_NORMAL);
+    }
 }
 
 WXLRESULT wxWindowMSW::MSWWindowProc(WXUINT message, WXWPARAM wParam, WXLPARAM lParam)
@@ -4089,14 +4307,7 @@ bool wxWindowMSW::MSWCreate(const wxChar *wclass,
     }
 
     if ( wxMSWDarkMode::IsActive() )
-    {
-        // We currently allow customizing the theme at wxControl level as some
-        // native controls require using a different theme, but for plain
-        // windows it looks like the default ("Explorer") should always be used
-        // and its only (but important) effect is to make their scrollbars
-        // dark, if they're used.
-        wxMSWDarkMode::AllowForWindow(m_hWnd);
-    }
+        MSWSetDarkOrLightMode();
 
     SubclassWin(m_hWnd);
 
@@ -4127,6 +4338,57 @@ WXHWND wxWindowMSW::MSWCreateWindowAtAnyPosition(WXDWORD exStyle, const wxChar* 
     }
 
     return hWnd;
+}
+
+void wxWindowMSW::MSWGetDarkModeSupport(MSWDarkModeSupport& support) const
+{
+    // This is the default theme name for dark mode.
+    // This theme works for a few controls (buttons, texts, comboboxes) and
+    // doesn't seem to do any harm for those that don't support it, so use it
+    // by default.
+    support.themeName = L"Explorer";
+}
+
+void wxWindowMSW::MSWSetDarkOrLightMode()
+{
+    const wchar_t* themeName = nullptr;
+    const wchar_t* themeId = nullptr;
+
+    MSWDarkModeSupport support;
+    MSWGetDarkModeSupport(support);
+    if ( wxMSWDarkMode::IsActive() )
+    {
+        themeName = support.themeName;
+        themeId = support.themeId;
+    }
+    else if ( support.isLightModeThemed )
+    {
+        themeName = L"Explorer";
+    }
+    //else: Disable themes.
+
+    // This updates scroll bars, if there are any.
+    wxMSWDarkMode::AllowForWindow(m_hWnd, themeName, themeId);
+
+    // If the window class has a background brush, update it.
+    // This is the value in WNDCLASS::hbrBackground.
+    if ( ::GetClassLongPtr(m_hWnd, GCLP_HBRBACKGROUND) != 0 )
+    {
+        // The brush value was originally a colour index plus 1, for example
+        // wxSYS_COLOUR_WINDOW+1. Assume that colour index matches the colour
+        // returned by GetDefaultAttributes().
+        wxColour colBg = GetDefaultAttributes().colBg;
+        wxBrush* brush = wxTheBrushList->FindOrCreateBrush(colBg);
+        HBRUSH hbr = GetHbrushOf(*brush);
+        ::SetClassLongPtr(m_hWnd, GCLP_HBRBACKGROUND, LONG_PTR(hbr));
+    }
+
+#if wxUSE_TOOLTIPS
+    if ( m_tooltip )
+    {
+        wxToolTip::SetDarkOrLightMode();
+    }
+#endif
 }
 
 // ===========================================================================
@@ -4262,6 +4524,15 @@ bool wxWindowMSW::HandleQueryEndSession(long logOff, bool *mayEnd)
 {
     if ( gs_queryEndSession == QueryEndSession::Unknown )
     {
+        if ( (logOff & ENDSESSION_LOGOFF) == 0 &&
+             wxMSWPowerResourceIsSystemBlockActive() )
+        {
+            wxMSWUpdateShutdownBlockReason();
+            gs_queryEndSession = QueryEndSession::Veto;
+            *mayEnd = false;
+            return true;
+        }
+
         // Make sure we won't generate another wxEVT_QUERY_END_SESSION.
         gs_queryEndSession = QueryEndSession::Allow;
 
@@ -4790,7 +5061,6 @@ wxWindowMSW::MSWOnDrawItem(int WXUNUSED_UNLESS_ODRAWN(id),
     {
         return item->MSWOnDraw(itemStruct);
     }
-
 #endif // wxUSE_CONTROLS
 
     return false;
@@ -4843,10 +5113,7 @@ wxWindowMSW::MSWOnMeasureItem(int id, WXMEASUREITEMSTRUCT *itemStruct)
 // DPI
 // ---------------------------------------------------------------------------
 
-namespace
-{
-
-static wxSize GetWindowDPI(HWND hwnd)
+wxSize wxGetWindowDPI(HWND hwnd)
 {
     typedef UINT (WINAPI *GetDpiForWindow_t)(HWND hwnd);
     static GetDpiForWindow_t s_pfnGetDpiForWindow = nullptr;
@@ -4866,8 +5133,6 @@ static wxSize GetWindowDPI(HWND hwnd)
     }
 
     return wxSize();
-}
-
 }
 
 /*extern*/
@@ -4960,7 +5225,7 @@ wxSize wxWindowMSW::GetDPI() const
         }
     }
 
-    wxSize dpi = GetWindowDPI(hwnd);
+    wxSize dpi = wxGetWindowDPI(hwnd);
 
     if ( !dpi.x || !dpi.y )
     {
@@ -4997,46 +5262,6 @@ void wxWindowMSW::MSWUpdateFontOnDPIChange(const wxSize& newDPI)
     }
 }
 
-// Called from MSWUpdateonDPIChange() to recursively update the window
-// sizer and any child sizers and spacers.
-static void UpdateSizerOnDPIChange(wxSizer* sizer, wxSize oldDPI, wxSize newDPI)
-{
-    if ( !sizer )
-    {
-        return;
-    }
-
-    for ( wxSizerItemList::compatibility_iterator
-            node = sizer->GetChildren().GetFirst();
-            node;
-            node = node->GetNext() )
-    {
-        wxSizerItem* sizerItem = node->GetData();
-
-        int border = sizerItem->GetBorder();
-        border = wxRescaleCoord(border).From(oldDPI).To(newDPI);
-        sizerItem->SetBorder(border);
-
-        // only scale sizers and spacers, not windows
-        if ( sizerItem->IsSizer() || sizerItem->IsSpacer() )
-        {
-            wxSize min = sizerItem->GetMinSize();
-            min = wxRescaleCoord(min).From(oldDPI).To(newDPI);
-            sizerItem->SetMinSize(min);
-
-            if ( sizerItem->IsSpacer() )
-            {
-                wxSize size = sizerItem->GetSize();
-                size = wxRescaleCoord(size).From(oldDPI).To(newDPI);
-                sizerItem->SetDimension(wxDefaultPosition, size);
-            }
-
-            // Update any child sizers if this is a sizer
-            UpdateSizerOnDPIChange(sizerItem->GetSizer(), oldDPI, newDPI);
-        }
-    }
-}
-
 bool
 wxWindowMSW::MSWUpdateOnDPIChange(const wxSize& oldDPI, const wxSize& newDPI)
 {
@@ -5055,7 +5280,8 @@ wxWindowMSW::MSWUpdateOnDPIChange(const wxSize& oldDPI, const wxSize& newDPI)
     MSWUpdateFontOnDPIChange(newDPI);
 
     // update sizers
-    UpdateSizerOnDPIChange(GetSizer(), oldDPI, newDPI);
+    if ( wxSizer* const sizer = GetSizer() )
+        sizer->UpdateOnDPIChange(oldDPI, newDPI);
 
     // update children
     for ( wxWindowList::compatibility_iterator node = GetChildren().GetFirst();
@@ -5091,10 +5317,14 @@ wxWindowMSW::MSWUpdateOnDPIChange(const wxSize& oldDPI, const wxSize& newDPI)
 
 bool wxWindowMSW::HandleSysColorChange()
 {
-    wxSysColourChangedEvent event;
-    event.SetEventObject(this);
+    // Update dark mode status before event handlers run since they may need
+    // that information.
+    wxMSWDarkMode::NotifySysColorChange();
 
-    (void)HandleWindowEvent(event);
+    SendSysColourChangedEvents();
+
+    if ( IsTopLevel() )
+        Refresh();
 
     // always let the system carry on the default processing to allow the
     // native controls to react to the colours update
@@ -5193,14 +5423,7 @@ bool wxWindowMSW::HandleCaptureChanged(WXHWND hWndGainedCapture)
 
 bool wxWindowMSW::HandleSettingChange(WXWPARAM wParam, WXLPARAM lParam)
 {
-    // Check for the special case of changing the system light/dark mode.
-    if ( lParam && wxStrcmp((TCHAR*)lParam, wxT("ImmersiveColorSet")) == 0 )
-    {
-        // Forward to the existing function generating an event for this.
-        HandleSysColorChange();
-    }
-
-    // Another special case: even with this wParam value is sent when the user
+    // Another special case: event with this wParam value is sent when the user
     // changes the mouse pointer size in the Control Panel.
     if ( wParam == 0x2029 )
     {
@@ -5229,6 +5452,17 @@ bool wxWindowMSW::HandleSettingChange(WXWPARAM wParam, WXLPARAM lParam)
 
         node = node->GetNext();
     }
+
+    // We don't always need to refresh the window as many settings don't affect
+    // its appearance (e.g. we could avoid it for wParam==SPI_SETDESKWALLPAPER
+    // as we're not affected by the desktop background change), but it is
+    // difficult to determine when we need to do it or not, so just always do
+    // as it's less bad to refresh the window unnecessarily than to fail to do
+    // it when we should.
+    //
+    // Note that only TLWs need to be refreshed, as refresh is recursive.
+    if ( IsTopLevel() )
+        Refresh();
 
     // let the system handle it
     return false;
@@ -5265,8 +5499,7 @@ bool wxWindowMSW::HandleQueryNewPalette()
     return HandleWindowEvent(event) && event.GetPaletteRealized();
 }
 
-// Responds to colour changes: passes event on to children.
-void wxWindowMSW::OnSysColourChanged(wxSysColourChangedEvent& WXUNUSED(event))
+void wxWindowMSW::SendSysColourChangedEvents()
 {
     // the top level window also reset the standard colour map as it might have
     // changed (there is no need to do it for the non top level windows as we
@@ -5276,6 +5509,18 @@ void wxWindowMSW::OnSysColourChanged(wxSysColourChangedEvent& WXUNUSED(event))
         // FIXME-MT
         gs_hasStdCmap = false;
     }
+
+    if ( wxMSWDarkMode::HasChanged() )
+    {
+        // Update the parent before the children because they often inherit
+        // parent colors.
+        MSWSetDarkOrLightMode();
+    }
+
+    wxSysColourChangedEvent event;
+    event.SetEventObject(this);
+    ProcessWindowEvent(event);
+
     wxWindowList::compatibility_iterator node = GetChildren().GetFirst();
     while ( node )
     {
@@ -5292,6 +5537,8 @@ void wxWindowMSW::OnSysColourChanged(wxSysColourChangedEvent& WXUNUSED(event))
 
         node = node->GetNext();
     }
+
+    // Base class functionality is duplicated here, so don't chain up
 }
 
 extern wxCOLORMAP *wxGetStdColourMap()
@@ -5375,6 +5622,17 @@ wxStack<wxMSWImpl::PaintData> wxMSWImpl::paintStack;
 
 bool wxWindowMSW::HandlePaint()
 {
+    // Don't bother painting a window that is being destroyed: this is more
+    // than optimization, as its state may be partially torn down and event
+    // handlers may crash.
+    if ( IsBeingDeleted() )
+    {
+        // Validate the window so that Windows doesn't send WM_PAINT again (and
+        // again...).
+        ::ValidateRect(GetHwnd(), nullptr);
+        return true;
+    }
+
     HRGN hRegion = ::CreateRectRgn(0, 0, 0, 0); // Dummy call to get a handle
     if ( !hRegion )
     {
@@ -5587,8 +5845,10 @@ wxWindowMSW::MSWGetBgBrushForChild(WXHDC hDC, wxWindowMSW *child)
         return hbrush;
     }
 
-    // Otherwise see if we have a custom background colour.
-    if ( m_hasBgCol )
+    // Otherwise see if we have a background colour (which is only set if we
+    // need to use it) or if we're a TLW (in which case nothing else would
+    // provide the brush, so we have to do it).
+    if ( m_backgroundColour.IsOk() || IsTopLevel() )
     {
         wxBrush *
             brush = wxTheBrushList->FindOrCreateBrush(GetBackgroundColour());
@@ -5603,10 +5863,7 @@ WXHBRUSH wxWindowMSW::MSWGetBgBrush(WXHDC hDC)
 {
     // Use the special wxWindowBeingErased variable if it is set as the child
     // being erased.
-    wxWindowMSW * const child =
-#if wxUSE_UXTHEME
-                                wxWindowBeingErased ? wxWindowBeingErased :
-#endif
+    wxWindowMSW * const child = wxWindowBeingErased ? wxWindowBeingErased :
                                 this;
 
     for ( wxWindowMSW *win = this; win; win = win->GetParent() )
@@ -6368,6 +6625,100 @@ bool wxWindowMSW::HandleTouch(WXWPARAM wParam, WXLPARAM lParam)
     return allHandled;
 }
 
+bool wxWindowMSW::HandlePointer(WXUINT message, WXWPARAM wParam, WXLPARAM lParam)
+{
+    wxUnusedVar(lParam);
+    wxEventType type;
+    switch( message )
+    {
+        case WM_POINTERDOWN:
+            type = wxEVT_STYLUS_DOWN;
+            break;
+        case WM_POINTERUP:
+            type = wxEVT_STYLUS_UP;
+            break;
+        case WM_POINTERUPDATE:
+            type = wxEVT_STYLUS_UPDATE;
+            break;
+        default:
+            wxFAIL_MSG( wxT("Unexpected pointer message") );
+            return false;
+    }
+
+    // GetPointerType() and GetPointerPenInfo() are only available on Windows 8+.
+    // To maintain backward compatibility with legacy Windows versions, a runtime
+    // availability check must be performed for these API functions.
+    typedef BOOL (WINAPI *GetPointerType_t)(UINT32 pointerId, POINTER_INPUT_TYPE *pointerType);
+    typedef BOOL (WINAPI *GetPointerPenInfo_t)(UINT32 pointerId, POINTER_PEN_INFO *penInfo);
+    static GetPointerType_t s_pfnGetPointerType = nullptr;
+    static GetPointerPenInfo_t s_pfnGetPointerPenInfo = nullptr;
+
+    if ( !s_pfnGetPointerType )
+    {
+        wxLoadedDLL dllUser32("user32.dll");
+        wxDL_INIT_FUNC(s_pfn, GetPointerType, dllUser32);
+        wxDL_INIT_FUNC(s_pfn, GetPointerPenInfo, dllUser32);
+
+        // Loading these function must succeed as this function is only called
+        // if the OS supports pointer input, which in turn is only supported on
+        // Windows 8 and later where these functions are guaranteed to be
+        // present.
+    }
+
+    const UINT32 pointerId = GET_POINTERID_WPARAM(wParam);
+    POINTER_INPUT_TYPE pType = 0;
+    if ( s_pfnGetPointerType(pointerId, &pType) )
+    {
+        if (pType != PT_PEN)
+        {
+            // we only expect a pen as source of event here
+            return false;
+        }
+    }
+
+    wxStylusEvent event(GetId(), type);
+    event.SetEventObject(this);
+
+    // here we already know we have a pen generated event
+    POINTER_PEN_INFO penInfo;
+    if ( s_pfnGetPointerPenInfo(pointerId, &penInfo) )
+    {
+        if (penInfo.penMask & PEN_MASK_PRESSURE)
+        {
+            wxDouble pressure = penInfo.pressure; // [0, 1024] in Windows
+            pressure /= 1024.0; // normalize
+            event.SetPressure(pressure);
+        }
+
+        if (penInfo.penMask & PEN_MASK_ROTATION)
+        {
+            wxDouble rotation = penInfo.rotation;
+            event.SetRotation(rotation);
+        }
+
+        if (penInfo.penMask & PEN_MASK_TILT_X)
+        {
+            wxDouble t = penInfo.tiltX;
+            event.SetTiltX(t);
+        }
+
+        if (penInfo.penMask & PEN_MASK_TILT_Y)
+        {
+            wxDouble t = penInfo.tiltY;
+            event.SetTiltY(t);
+        }
+
+        // set the eraser flag
+        event.SetUsingEraser( (penInfo.penFlags & PEN_FLAG_ERASER) != 0 );
+
+        const POINT& pt = penInfo.pointerInfo.ptPixelLocation;
+        wxPoint pos(pt.x, pt.y);
+        event.SetPosition( ScreenToClient(pos) );
+    }
+
+    return HandleWindowEvent(event);;
+}
+
 // ---------------------------------------------------------------------------
 // keyboard handling
 // ---------------------------------------------------------------------------
@@ -6437,6 +6788,7 @@ wxWindowMSW::CreateKeyEvent(wxEventType evType,
                                         lParam
                                         , &event.m_uniChar
                                      );
+    event.SetUnicodeChar(event.m_uniChar);
 
     return event;
 }
@@ -6449,30 +6801,44 @@ wxWindowMSW::CreateCharEvent(wxEventType evType,
     wxKeyEvent event(evType);
     InitAnyKeyEvent(event, wParam, lParam);
 
-    // TODO: wParam uses UTF-16 so this is incorrect for characters outside of
-    //       the BMP, we should use WM_UNICHAR to handle them.
-    event.m_uniChar = wParam;
+    // This must be checked in the caller.
+    wxASSERT( !IsHighSurrogate(wParam) );
+
+    // Construct the full Unicode character by recombining the surrogate pair
+    // if necessary.
+    const wxUniChar unichar = IsLowSurrogate(wParam)
+        ? MakeFromSurrogates(gs_pendingHighSurrogate, wParam)
+        : static_cast<wxUniChar>(wParam);
+
+    event.SetUnicodeChar(unichar);
+
+    // Characters outside of the BMP can't be represented by wxChar, so leave
+    // m_uniChar and m_keyCode as WXK_NONE for them.
+    if ( !unichar.IsBMP() )
+        return event;
+
+    event.m_uniChar = unichar;
 
     // Set non-Unicode key code too for compatibility if possible.
-    if ( wParam < 0x80 )
+    if ( unichar.IsAscii() )
     {
         // It's an ASCII character, no need to translate it.
-        event.m_keyCode = wParam;
+        event.m_keyCode = unichar.GetValue();
     }
     else
     {
         // Check if this key can be represented (as a single character) in the
         // current locale.
-        const wchar_t wc = wParam;
+        const wchar_t wc = unichar;
         char ch;
         if ( wxConvLibc.FromWChar(&ch, 1, &wc, 1) != wxCONV_FAILED )
         {
             // For compatibility continue to provide the key code in this field
-            // even though using GetUnicodeKey() is recommended now.
+            // even though using GetUnicodeChar() is recommended now.
             event.m_keyCode = static_cast<unsigned char>(ch);
         }
         //else: Key can't be represented in the current locale, leave m_keyCode
-        //      as WXK_NONE and use GetUnicodeKey() to access the character.
+        //      as WXK_NONE and use GetUnicodeChar() to access the character.
     }
 
     // the alphanumeric keys produced by pressing AltGr+something on European
@@ -6491,12 +6857,70 @@ wxWindowMSW::CreateCharEvent(wxEventType evType,
     return event;
 }
 
+void wxWindowMSW::SendAfterCharEvent(WXWPARAM wParam, WXLPARAM lParam)
+{
+    // Don't do this for surrogate pairs, otherwise we'd need to handle
+    // recomposing them here too.
+    if ( IsHighSurrogate(wParam) || IsLowSurrogate(wParam) )
+        return;
+
+    wxKeyEvent event(CreateCharEvent(wxEVT_AFTER_CHAR, wParam, lParam));
+    HandleWindowEvent(event);
+}
+
 // isASCII is true only when we're called from WM_CHAR handler and not from
 // WM_KEYDOWN one
 bool wxWindowMSW::HandleChar(WXWPARAM wParam, WXLPARAM lParam)
 {
+    // We're called for the high surrogate we had previously swallowed, just
+    // let the default window procedure handle it now.
+    if ( gs_resendingHighSurrogate )
+        return false;
+
+    // Characters outside of the BMP are sent in 2 WM_CHAR messages, but we
+    // want to generate a single wxEVT_CHAR for them, so just remember the
+    // high surrogate and wait for the low one to arrive.
+    if ( IsHighSurrogate(wParam) )
+    {
+        gs_pendingHighSurrogate = wParam;
+
+        // Always pretend to have handled this message because we don't know
+        // yet if the eventual wxEVT_CHAR event will be handled or not.
+        return true;
+    }
+
+    if ( IsLowSurrogate(wParam) && !gs_pendingHighSurrogate )
+    {
+        // We got a low surrogate without a high one, this is invalid, but
+        // just ignore it and let the default window procedure handle it.
+        return false;
+    }
+
     wxKeyEvent event(CreateCharEvent(wxEVT_CHAR, wParam, lParam));
-    return HandleWindowEvent(event);
+
+    const WXWPARAM previousHighSurrogate = gs_pendingHighSurrogate;
+    gs_pendingHighSurrogate = 0;
+
+    if ( HandleWindowEvent(event) )
+        return true;
+
+    if ( previousHighSurrogate && IsLowSurrogate(wParam) )
+    {
+        // Let the default window procedure process the high surrogate before
+        // the low one, which it will get when we return false.
+        //
+        // Send it to the window which received the original message, which may
+        // be a child of this one for the composite controls.
+        HWND hwnd = ::GetFocus();
+        if ( hwnd != GetHwnd() && !::IsChild(GetHwnd(), hwnd) )
+            hwnd = GetHwnd();
+
+        gs_resendingHighSurrogate = true;
+        ::SendMessage(hwnd, WM_CHAR, previousHighSurrogate, lParam);
+        gs_resendingHighSurrogate = false;
+    }
+
+    return false;
 }
 
 bool wxWindowMSW::HandleKeyDown(WXWPARAM wParam, WXLPARAM lParam)
@@ -7276,64 +7700,40 @@ extern wxWindow *wxGetWindowFromHWND(WXHWND hWnd)
 namespace
 {
 
-// We use dynamic loading to avoid having to link with imm32.lib
-// (another positive side effect is that imm32.dll is loaded only if the
-// program actually handles wxEVT_CHAR_HOOK events without skipping them, as
-// it's the only case when we need to use these IME functions).
-typedef HIMC (WINAPI *ImmGetContext_t)(HWND);
-typedef BOOL (WINAPI *ImmGetOpenStatus_t)(HIMC);
-typedef BOOL (WINAPI *ImmReleaseContext_t)(HWND, HIMC);
-
-ImmGetContext_t gs_pfnImmGetContext = nullptr;
-ImmGetOpenStatus_t gs_pfnImmGetOpenStatus = nullptr;
-ImmReleaseContext_t gs_pfnImmReleaseContext = nullptr;
-
 bool wxIsIMEOpen(const wxWindow* win)
 {
     if ( !win )
         return false;
 
-    if ( !gs_pfnImmGetContext )
-    {
-        wxLoadedDLL dllImm32("imm32.dll");
-        if ( !dllImm32.IsLoaded() )
-            return false;
-
-        wxDL_INIT_FUNC(gs_pfn, ImmGetContext, dllImm32);
-        wxDL_INIT_FUNC(gs_pfn, ImmGetOpenStatus, dllImm32);
-        wxDL_INIT_FUNC(gs_pfn, ImmReleaseContext, dllImm32);
-    }
-
-    const HWND hwnd = GetHwndOf(win);
-
-    const HIMC hIMC = gs_pfnImmGetContext(hwnd);
+    wxIMCContext hIMC(GetHwndOf(win));
     if ( !hIMC )
         return false;
 
-    const BOOL isOpen = gs_pfnImmGetOpenStatus(hIMC);
-    gs_pfnImmReleaseContext(hwnd, hIMC);
-
-    return isOpen;
+    return wxIMMFunctions::Get().GetOpenStatus(hIMC) != 0;
 }
 
 } // anonymous namespace
 
-// Windows keyboard hook. Allows interception of e.g. F1, ESCAPE
-// in active frames and dialogs, regardless of where the focus is.
+// Windows keyboard hook. Allows interception of keys in active frames and
+// dialogs, regardless of where the focus is.
 static HHOOK wxTheKeyboardHook = 0;
+
+static bool
+wxSendCharHookEvent(WXWPARAM wParam,
+                    WXLPARAM lParam,
+                    const wxWindow** win = nullptr);
 
 LRESULT APIENTRY
 wxKeyboardHook(int nCode, WXWPARAM wParam, WXLPARAM lParam)
 {
+    // We specifically exclude Esc here to avoid handling it too early, see
+    // wxMSWHandleEscapeKey() below for details.
     DWORD hiWord = HIWORD(lParam);
-    if ( nCode != HC_NOREMOVE && ((hiWord & KF_UP) == 0) )
+    if ( nCode != HC_NOREMOVE && ((hiWord & KF_UP) == 0) && wParam != VK_ESCAPE )
     {
-        wchar_t uc = 0;
-        int id = wxMSWKeyboard::VKToWX(wParam, lParam, &uc);
-
-        // Don't intercept keyboard entry (notably Escape) if a modal window
-        // (not managed by wx, e.g. IME one) is currently opened as more often
-        // than not it needs all the keys for itself.
+        // Don't intercept keyboard entry if a modal window (not managed by wx,
+        // e.g. IME one) is currently opened as more often than not it needs
+        // all the keys for itself.
         //
         // Also don't catch it if a window currently captures the mouse as
         // Escape is normally used to release the mouse capture and if you
@@ -7342,55 +7742,112 @@ wxKeyboardHook(int nCode, WXWPARAM wParam, WXLPARAM lParam)
         // certain to have focus while it has the capture.
         if ( !gs_modalEntryWindowCount && !::GetCapture() )
         {
-            if ( id != WXK_NONE
-                    || static_cast<int>(uc) != WXK_NONE
-                    )
+            const wxWindow* win = nullptr;
+            if ( wxSendCharHookEvent(wParam, lParam, &win) )
             {
-                wxWindow const* win = wxWindow::DoFindFocus();
-                if ( !win )
+                // When IME is active, we must let it have the event as
+                // otherwise it could just hang, see #22473.
+                if ( !wxIsIMEOpen(win) )
                 {
-                    // Even if the focus got lost somehow, still send the event
-                    // to the top level parent to allow a wxDialog to always
-                    // close on Escape.
-                    win = wxGetActiveWindow();
+                    // Stop processing of this event.
+                    return 1;
                 }
 
-                wxKeyEvent event(wxEVT_CHAR_HOOK);
-                MSWInitAnyKeyEvent(event, wParam, lParam, win);
-
-                event.m_keyCode = id;
-                event.m_uniChar = uc;
-
-                wxEvtHandler * const handler = win ? win->GetEventHandler()
-                                                   : wxTheApp;
-
-                // Do not let exceptions propagate out of the hook, it's a
-                // module boundary.
-                if ( handler && handler->SafelyProcessEvent(event) )
-                {
-                    if ( !event.IsNextEventAllowed() )
-                    {
-                        // When IME is active, we must let it have the event as
-                        // otherwise it could just hang, see #22473.
-                        if ( !wxIsIMEOpen(win) )
-                        {
-                            // Stop processing of this event.
-                            return 1;
-                        }
-
-                        // Because we don't stop processing of the event at
-                        // Windows level, we are going to get WM_KEYDOWN for
-                        // this key, but we need to ignore it as it's not
-                        // supposed to be generated if wxEVT_CHAR_HOOK handled
-                        // the event.
-                        wxVKBlockedByKeyboardHook = wParam;
-                    }
-                }
+                // Because we don't stop processing of the event at
+                // Windows level, we are going to get WM_KEYDOWN for
+                // this key, but we need to ignore it as it's not
+                // supposed to be generated if wxEVT_CHAR_HOOK handled
+                // the event.
+                wxVKBlockedByKeyboardHook = wParam;
             }
         }
     }
 
     return (int)CallNextHookEx(wxTheKeyboardHook, nCode, wParam, lParam);
+}
+
+// Send wxEVT_CHAR_HOOK for the given key to the focused window and return true
+// if it was handled and no further events should be generated for this key.
+//
+// The window the event was sent to, which may be null, is returned in the
+// output parameter.
+static bool
+wxSendCharHookEvent(WXWPARAM wParam, WXLPARAM lParam, const wxWindow** out)
+{
+    wchar_t uc = 0;
+    int id = wxMSWKeyboard::VKToWX(wParam, lParam, &uc);
+
+    if ( id == WXK_NONE && static_cast<int>(uc) == WXK_NONE )
+        return false;
+
+    const wxWindow* win = wxWindow::DoFindFocus();
+    if ( !win )
+    {
+        // Even if the focus got lost somehow, still send the event
+        // to the top level parent to allow a wxDialog to always
+        // close on Escape.
+        win = wxGetActiveWindow();
+    }
+
+    wxKeyEvent event(wxEVT_CHAR_HOOK);
+    MSWInitAnyKeyEvent(event, wParam, lParam, win);
+
+    event.m_keyCode = id;
+    event.m_uniChar = uc;
+    event.SetUnicodeChar(uc);
+
+    wxEvtHandler * const handler = win ? win->GetEventHandler()
+                                       : wxTheApp;
+
+    // Do not let exceptions propagate out of the hook, it's a
+    // module boundary.
+    if ( handler && handler->SafelyProcessEvent(event) )
+    {
+        if ( !event.IsNextEventAllowed() )
+        {
+            if ( out )
+                *out = win;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// This function is called by wxGUIEventLoop::PreProcessMessage() to generate
+// wxEVT_CHAR_HOOK for Escape. Unlike for the other keys, we can't do it from
+// wxKeyboardHook() above because it is called too early, before the IME or the
+// focused control get a chance to handle this key, and they often need it,
+// e.g. to cancel the IME composition or to close the auto-completion popup.
+//
+// Returns true if the message was handled and must not be processed further.
+bool wxMSWHandleEscapeKey(WXMSG* msg)
+{
+    if ( msg->message != WM_KEYDOWN || msg->wParam != VK_ESCAPE )
+        return false;
+
+    // See the comments in wxKeyboardHook() explaining these checks.
+    if ( gs_modalEntryWindowCount || ::GetCapture() )
+        return false;
+
+    if ( const HWND hwndFocus = ::GetFocus() )
+    {
+        // Multiline EDIT controls or wxWindow with wxWANTS_CHARS style, always
+        // ask for all keys, but this shouldn't prevent Escape from closing the
+        // dialog containing them, so only take these flags into account if
+        // they're returned specifically for this message, as it's done by the
+        // windows which need Escape only temporarily, e.g. the edit control
+        // using auto-completion while its drop down is shown.
+        const LRESULT codeAny = ::SendMessage(hwndFocus, WM_GETDLGCODE, 0, 0);
+        const LRESULT codeEsc = ::SendMessage(hwndFocus, WM_GETDLGCODE,
+                                              msg->wParam, (LPARAM)msg);
+
+        if ( (codeEsc & ~codeAny) & (DLGC_WANTALLKEYS | DLGC_WANTMESSAGE) )
+            return false;
+    }
+
+    return wxSendCharHookEvent(msg->wParam, msg->lParam);
 }
 
 void wxSetKeyboardHook(bool doIt)

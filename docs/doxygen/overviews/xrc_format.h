@@ -1518,8 +1518,10 @@ following properties (all of them optional):
     @c wxLIST_FORMAT_CENTRE.}
 @row3col{text, @ref overview_xrcformat_type_text,
     The title of the column. }
-@row3col{width, integer,
-    The column width. @c wxLIST_DEFAULT_COL_WIDTH is used by default. }
+@row3col{width, @ref overview_xrcformat_type_dimension,
+    The column width. @c wxLIST_DEFAULT_COL_WIDTH is used by default. Special
+    values -1 (@c wxLIST_AUTOSIZE) and -2 (@c wxLIST_AUTOSIZE_USEHEADER) can
+    also be used here, see wxListCtrl::SetColumnWidth(). }
 @row3col{image, integer,
     The zero-based index of the image associated with the item in the 'small' image list. }
 @endTable
@@ -3017,10 +3019,10 @@ should be processed on. It is filtered out and ignored on any other platforms.
 
 Possible elemental values are:
 @beginDefList
-@itemdef{ @c msw, Windows, preferred platform name }
-@itemdef{ @c win, Windows, alternative synonym }
-@itemdef{ @c mac, macOS or iOS }
-@itemdef{ @c unix, Any Unix platform @em except macOS }
+@itemdef{ <code>msw</code>, Windows, preferred platform name }
+@itemdef{ <code>win</code>, Windows, alternative synonym }
+@itemdef{ <code>mac</code>, macOS or iOS }
+@itemdef{ <code>unix</code>, Any Unix platform @em except macOS }
 @endDefList
 
 Examples:

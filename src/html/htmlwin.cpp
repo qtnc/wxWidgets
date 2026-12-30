@@ -195,49 +195,46 @@ void wxHtmlWindowMouseHelper::HandleIdle(wxHtmlCell *rootCell,
                                          const wxPoint& pos)
 {
     wxHtmlCell *cell = rootCell ? rootCell->FindCellByPos(pos.x, pos.y) : nullptr;
+    wxHtmlLinkInfo *lnk = nullptr;
+    wxPoint relpos;
 
-    if (cell != m_tmpLastCell)
+    if ( cell )
     {
-        wxHtmlLinkInfo *lnk = nullptr;
-        if (cell)
-        {
-            // adjust the coordinates to be relative to this cell:
-            wxPoint relpos = pos - cell->GetAbsPos(rootCell);
-            lnk = cell->GetLink(relpos.x, relpos.y);
-        }
-
-        wxCursor cur;
-        if (cell)
-            cur = cell->GetMouseCursorAt(m_interface, pos);
-        else
-            cur = m_interface->GetHTMLCursor(
-                        wxHtmlWindowInterface::HTMLCursor_Default);
-
-        m_interface->GetHTMLWindow()->SetCursor(cur);
-
-        if (lnk != m_tmpLastLink)
-        {
-            if (lnk)
-                m_interface->SetHTMLStatusText(lnk->GetHref());
-            else
-                m_interface->SetHTMLStatusText(wxEmptyString);
-
-            m_tmpLastLink = lnk;
-        }
-
-        m_tmpLastCell = cell;
+        relpos = pos - cell->GetAbsPos(rootCell);
+        lnk = cell->GetLink(relpos.x, relpos.y);
     }
-    else // mouse moved but stayed in the same cell
+
+    wxCursor cur;
+    if ( cell )
+    {
+        cur = cell->GetMouseCursorAt(m_interface, relpos);
+    }
+    else
+    {
+        cur = m_interface->GetHTMLCursor(
+                    wxHtmlWindowInterface::HTMLCursor_Default);
+    }
+
+    m_interface->GetHTMLWindow()->SetCursor(cur);
+
+    if ( lnk != m_tmpLastLink )
+    {
+        if ( lnk )
+            m_interface->SetHTMLStatusText(lnk->GetHref());
+        else
+            m_interface->SetHTMLStatusText(wxEmptyString);
+
+        m_tmpLastLink = lnk;
+    }
+
+    if ( cell == m_tmpLastCell )
     {
         if ( cell )
-        {
-            // A single cell can have different cursors for different positions,
-            // so update cursor for this case as well.
-            wxCursor cur = cell->GetMouseCursorAt(m_interface, pos);
-            m_interface->GetHTMLWindow()->SetCursor(cur);
-
-            OnCellMouseHover(cell, pos.x, pos.y);
-        }
+            OnCellMouseHover(cell, relpos.x, relpos.y);
+    }
+    else
+    {
+        m_tmpLastCell = cell;
     }
 
     m_tmpMouseMoved = false;
@@ -738,7 +735,11 @@ bool wxHtmlWindow::ScrollToAnchor(const wxString& anchor)
         int y;
 
         for (y = 0; c != nullptr; c = c->GetParent()) y += c->GetPosY();
-        Scroll(-1, y / wxHTML_SCROLL_STEP);
+
+        int xUnit, yUnit;
+        GetScrollPixelsPerUnit(&xUnit, &yUnit);
+        if ( yUnit )
+            Scroll(-1, y / yUnit);
         m_OpenedAnchor = anchor;
         return true;
     }
@@ -1128,8 +1129,9 @@ void wxHtmlWindow::OnPaint(wxPaintEvent& WXUNUSED(event))
     if (m_tmpCanDrawLocks > 0 || m_Cell == nullptr)
         return;
 
-    int x, y;
-    GetViewStart(&x, &y);
+    // The first visible line in pixels, whatever the scroll rate is.
+    int yOrigin;
+    CalcUnscrolledPosition(0, 0, nullptr, &yOrigin);
     const wxRect rect = GetUpdateRegion().GetBox();
     const wxSize sz = GetClientSize();
 
@@ -1186,8 +1188,8 @@ void wxHtmlWindow::OnPaint(wxPaintEvent& WXUNUSED(event))
     rinfo.SetSelection(m_selection);
     rinfo.SetStyle(&rstyle);
     m_Cell->Draw(*dc, 0, 0,
-                 y * wxHTML_SCROLL_STEP + rect.GetTop(),
-                 y * wxHTML_SCROLL_STEP + rect.GetBottom(),
+                 yOrigin + rect.GetTop(),
+                 yOrigin + rect.GetBottom(),
                  rinfo);
 
 #ifdef DEBUG_HTML_SELECTION
@@ -1568,13 +1570,7 @@ void wxHtmlWindow::OnInternalIdle()
 
         // handle cursor and status bar text changes:
 
-        // NB: because we're passing in 'cell' and not 'm_Cell' (so that the
-        //     leaf cell lookup isn't done twice), we need to adjust the
-        //     position for the new root:
-        wxPoint posInCell(x, y);
-        if (cell)
-            posInCell -= cell->GetAbsPos();
-        wxHtmlWindowMouseHelper::HandleIdle(cell, posInCell);
+        wxHtmlWindowMouseHelper::HandleIdle(m_Cell, wxPoint(x, y));
     }
 }
 
@@ -1619,18 +1615,22 @@ void wxHtmlWindow::OnMouseLeave(wxMouseEvent& event)
         else // we're lower or to the right of the window
         {
             wxSize size = GetClientSize();
-            if ( pt.x > size.x )
+            int xUnit, yUnit;
+            GetScrollPixelsPerUnit(&xUnit, &yUnit);
+            if ( pt.x > size.x && xUnit > 0)
             {
                 orient = wxHORIZONTAL;
-                pos = GetVirtualSize().x / wxHTML_SCROLL_STEP;
+                pos = GetVirtualSize().x / xUnit;
             }
-            else if ( pt.y > size.y )
+            else if ( pt.y > size.y && yUnit > 0 )
             {
                 orient = wxVERTICAL;
-                pos = GetVirtualSize().y / wxHTML_SCROLL_STEP;
+                pos = GetVirtualSize().y / yUnit;
             }
-            else // this should be impossible
+            else
             {
+                // either we can't scroll at all in this direction or the mouse
+                // is still inside the window, which should be impossible
                 // but seems to happen sometimes under wxMSW - maybe it's a bug
                 // there but for now just ignore it
 

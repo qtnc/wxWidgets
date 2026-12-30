@@ -18,137 +18,121 @@
 #endif // WX_PRECOMP
 
 #include "wx/intl.h"
+#include "wx/translation.h"
 #include "wx/uilocale.h"
 #include "wx/scopeguard.h"
+#include "wx/filename.h"
 
 #include "wx/private/glibc.h"
+
+#include <memory>
+
+#include "testfile.h"
 
 #if wxUSE_INTL
 
 // ----------------------------------------------------------------------------
-// test class
+// test fixture
 // ----------------------------------------------------------------------------
 
-class IntlTestCase : public CppUnit::TestCase
+namespace
+{
+
+// Fixture switching to the French locale used by the tests below.
+//
+// Note that m_locale remains null if this locale is not available and all the
+// tests must check for this before continuing.
+class IntlTestCase
 {
 public:
-    IntlTestCase() { m_locale=nullptr; }
+    IntlTestCase()
+    {
+        // Check that French locale is supported, this test doesn't work
+        // without it.
+        if ( !wxLocale::IsAvailable(wxLANGUAGE_FRENCH) )
+            return;
 
-    virtual void setUp() override;
-    virtual void tearDown() override;
+        wxLocale::AddCatalogLookupPathPrefix("./intl");
 
-private:
-    CPPUNIT_TEST_SUITE( IntlTestCase );
-        CPPUNIT_TEST( RestoreLocale );
-        CPPUNIT_TEST( Domain );
-        CPPUNIT_TEST( Headers );
-        CPPUNIT_TEST( DateTimeFmtFrench );
-        CPPUNIT_TEST( IsAvailable );
-    CPPUNIT_TEST_SUITE_END();
+        auto locale = make_unique<wxLocale>();
 
-    void RestoreLocale();
-    void Domain();
-    void Headers();
-    void DateTimeFmtFrench();
-    void IsAvailable();
+        // don't load default catalog, it may be unavailable:
+        REQUIRE( locale->Init(wxLANGUAGE_FRENCH, wxLOCALE_DONT_LOAD_DEFAULT) );
 
+        locale->AddCatalog("internat");
+
+        m_locale = std::move(locale);
+    }
+
+protected:
     static wxString GetDecimalPoint()
     {
         return wxLocale::GetInfo(wxLOCALE_DECIMAL_POINT, wxLOCALE_CAT_NUMBER);
     }
 
-    wxLocale *m_locale;
+    std::unique_ptr<wxLocale> m_locale;
 
     wxDECLARE_NO_COPY_CLASS(IntlTestCase);
 };
 
-// register in the unnamed registry so that these tests are run by default
-CPPUNIT_TEST_SUITE_REGISTRATION( IntlTestCase );
+} // anonymous namespace
 
-// also include in its own registry so that these tests can be run alone
-CPPUNIT_TEST_SUITE_NAMED_REGISTRATION( IntlTestCase, "IntlTestCase" );
+// ----------------------------------------------------------------------------
+// tests
+// ----------------------------------------------------------------------------
 
-void IntlTestCase::setUp()
-{
-    // Check that French locale is supported, this test doesn't work without it
-    // and all the other function need to check whether m_locale is non-null
-    // before continuing
-    if ( !wxLocale::IsAvailable(wxLANGUAGE_FRENCH) )
-        return;
-
-    wxLocale::AddCatalogLookupPathPrefix("./intl");
-
-    m_locale = new wxLocale;
-    CPPUNIT_ASSERT( m_locale );
-
-    // don't load default catalog, it may be unavailable:
-    bool loaded = m_locale->Init(wxLANGUAGE_FRENCH, wxLOCALE_DONT_LOAD_DEFAULT);
-    CPPUNIT_ASSERT( loaded );
-
-    m_locale->AddCatalog("internat");
-}
-
-void IntlTestCase::tearDown()
-{
-    if (m_locale)
-    {
-        delete m_locale;
-        m_locale = nullptr;
-    }
-}
-
-void IntlTestCase::RestoreLocale()
+TEST_CASE_METHOD(IntlTestCase, "Intl::RestoreLocale", "[intl]")
 {
     if ( !m_locale )
         return;
 
     // We must be using the French locale now, it was changed in setUp().
-    CPPUNIT_ASSERT_EQUAL( ",", GetDecimalPoint() );
+    CHECK( GetDecimalPoint() == "," );
 
     // Switch to the English locale.
     {
         wxLocale locEn(wxLANGUAGE_ENGLISH);
-        CPPUNIT_ASSERT_EQUAL( ".", GetDecimalPoint() );
+        CHECK( GetDecimalPoint() == "." );
     }
 
     // Verify that after destroying the English locale object, French locale is
     // restored.
-    CPPUNIT_ASSERT_EQUAL( ",", GetDecimalPoint() );
+    CHECK( GetDecimalPoint() == "," );
 }
 
-void IntlTestCase::Domain()
+TEST_CASE_METHOD(IntlTestCase, "Intl::Domain", "[intl]")
 {
     if (!m_locale)
         return;
 
     // _() searches all domains by default:
-    CPPUNIT_ASSERT_EQUAL( "&Ouvrir un fichier", _("&Open bogus file") );
+    CHECK( _("&Open bogus file") == "&Ouvrir un fichier" );
 
     // search in our domain only:
-    CPPUNIT_ASSERT_EQUAL( "&Ouvrir un fichier", wxGetTranslation("&Open bogus file", "internat") );
+    CHECK( wxGetTranslation("&Open bogus file", "internat") == "&Ouvrir un fichier" );
 
     // search in a domain that doesn't have this string:
-    CPPUNIT_ASSERT_EQUAL( "&Open bogus file", wxGetTranslation("&Open bogus file", "BogusDomain") );
+    CHECK( wxGetTranslation("&Open bogus file", "BogusDomain") == "&Open bogus file" );
 }
 
-void IntlTestCase::Headers()
+TEST_CASE_METHOD(IntlTestCase, "Intl::Headers", "[intl]")
 {
     if ( !m_locale )
         return;
 
-    CPPUNIT_ASSERT_EQUAL( "wxWindows 2.0 i18n sample", m_locale->GetHeaderValue("Project-Id-Version") );
-    CPPUNIT_ASSERT_EQUAL( "1999-01-13 18:19+0100", m_locale->GetHeaderValue("POT-Creation-Date") );
-    CPPUNIT_ASSERT_EQUAL( "YEAR-MO-DA HO:MI+ZONE", m_locale->GetHeaderValue("PO-Revision-Date") );
-    CPPUNIT_ASSERT_EQUAL( "Vadim Zeitlin <zeitlin@dptmaths.ens-cachan.fr>", m_locale->GetHeaderValue("Last-Translator") );
-    CPPUNIT_ASSERT_EQUAL( "1.0", m_locale->GetHeaderValue("MIME-Version") );
-    CPPUNIT_ASSERT_EQUAL( "text/plain; charset=utf-8", m_locale->GetHeaderValue("Content-Type") );
-    CPPUNIT_ASSERT_EQUAL( "8bit", m_locale->GetHeaderValue("Content-Transfer-Encoding") );
+    CHECK( m_locale->GetHeaderValue("Project-Id-Version") == "wxWindows 2.0 i18n sample" );
+    CHECK( m_locale->GetHeaderValue("POT-Creation-Date") == "1999-01-13 18:19+0100" );
+    CHECK( m_locale->GetHeaderValue("PO-Revision-Date") == "YEAR-MO-DA HO:MI+ZONE" );
+    CHECK( m_locale->GetHeaderValue("Last-Translator") == "Vadim Zeitlin <zeitlin@dptmaths.ens-cachan.fr>" );
+    CHECK( m_locale->GetHeaderValue("MIME-Version") == "1.0" );
+    CHECK( m_locale->GetHeaderValue("Content-Type") == "text/plain; charset=utf-8" );
+    CHECK( m_locale->GetHeaderValue("Content-Transfer-Encoding") == "8bit" );
 
     // check that it fails with a bogus domain:
-    CPPUNIT_ASSERT_EQUAL( "", m_locale->GetHeaderValue("POT-Creation-Date", "Bogus") );
+    CHECK( m_locale->GetHeaderValue("POT-Creation-Date", "Bogus") == "" );
 
     // and that it fails for nonexisting header:
-    CPPUNIT_ASSERT_EQUAL( "", m_locale->GetHeaderValue("X-Not-Here") );
+    CHECK( m_locale->GetHeaderValue("X-Not-Here") == "" );
 }
 
 static wxString
@@ -166,11 +150,16 @@ NormalizeFormat(const wxString& fmtOrig)
     return fmt;
 }
 
-#define WX_ASSERT_EQUAL_FORMAT(msg, expected, actual) \
-    if ( !actual.empty() ) \
-        CPPUNIT_ASSERT_EQUAL_MESSAGE(msg, expected, NormalizeFormat(actual))
+#define WX_ASSERT_EQUAL_FORMAT(msg, expected, actual)   \
+    wxSTATEMENT_MACRO_BEGIN                             \
+        if ( !actual.empty() )                          \
+        {                                               \
+            INFO(msg);                                  \
+            CHECK(NormalizeFormat(actual) == expected); \
+        }                                               \
+    wxSTATEMENT_MACRO_END
 
-void IntlTestCase::DateTimeFmtFrench()
+TEST_CASE_METHOD(IntlTestCase, "Intl::DateTimeFmtFrench", "[intl]")
 {
     if ( !m_locale )
         return;
@@ -230,24 +219,72 @@ void IntlTestCase::DateTimeFmtFrench()
                             wxLocale::GetInfo(wxLOCALE_TIME_FMT) );
 }
 
-void IntlTestCase::IsAvailable()
+TEST_CASE_METHOD(IntlTestCase, "Intl::IsAvailable", "[intl]")
 {
     const wxString origLocale(setlocale(LC_ALL, nullptr));
 
     // Calling IsAvailable() shouldn't change the locale.
     wxLocale::IsAvailable(wxLANGUAGE_ENGLISH);
 
-    CPPUNIT_ASSERT_EQUAL( origLocale, setlocale(LC_ALL, nullptr) );
+    CHECK( setlocale(LC_ALL, nullptr) == origLocale );
 }
+
+namespace
+{
+
+const wxString& GetTranslationsTestDomain()
+{
+    // Use a test-only domain so these tests don't accidentally find the sample
+    // internat catalogs when wxBUILD_SAMPLES=ALL copies them into the test
+    // lookup tree.
+    static const wxString s_domain("wx_test_internat");
+    return s_domain;
+}
+
+class TranslationsTestCatalogs
+{
+public:
+    TranslationsTestCatalogs()
+        : m_prefix("wxintltest-")
+    {
+        m_prefix.RequireOk();
+
+        CopyCatalog("en_GB");
+        CopyCatalog("fr");
+        CopyCatalog("ja");
+        CopyCatalog("xart-dothraki");
+
+        wxFileTranslationsLoader::AddCatalogLookupPathPrefix(
+            m_prefix.GetName());
+    }
+
+private:
+    void CopyCatalog(const wxString& lang)
+    {
+        wxFileName dir(m_prefix.GetName(), wxString());
+        dir.AppendDir(lang);
+        REQUIRE( wxMkdir(dir.GetPath()) );
+
+        wxFileName src("intl", "internat", "mo");
+        src.AppendDir(lang);
+
+        wxFileName dst(dir.GetPath(), GetTranslationsTestDomain(), "mo");
+        REQUIRE( wxCopyFile(src.GetFullPath(), dst.GetFullPath()) );
+    }
+
+    TempDir m_prefix;
+};
+
+} // anonymous namespace
 
 TEST_CASE("wxTranslations::AddCatalog", "[translations]")
 {
     // We currently have translations for British English, French and Japanese
     // in this test directory, check that loading those succeeds but loading
     // others doesn't.
-    wxFileTranslationsLoader::AddCatalogLookupPathPrefix("./intl");
+    TranslationsTestCatalogs catalogs;
 
-    const wxString domain("internat");
+    const wxString domain(GetTranslationsTestDomain());
 
     wxTranslations trans;
 
@@ -291,11 +328,199 @@ TEST_CASE("wxTranslations::AddCatalog", "[translations]")
     }
 }
 
+TEST_CASE("wxTranslations::CorruptCatalog", "[translations]")
+{
+    // Build a minimal MO catalog with two strings whose second translated
+    // entry declares a length of 0xffffffff. Adding this to the (valid) string
+    // offset wraps around in 32-bit arithmetic and used to defeat the bounds
+    // check in StringAtOfs(), letting FillHash() read past the end of the data.
+    //
+    // The catalog is 64 bytes; the backing array has one extra byte because
+    // wxCharTypeBuffer copies len+1 bytes (it assumes a trailing NUL).
+    const size_t moLen = 64;
+    unsigned char mo[moLen + 1];
+    memset(mo, 0, sizeof(mo));
+
+    auto put32 = [](unsigned char* p, wxUint32 v)
+    {
+        p[0] = (unsigned char)(v & 0xff);
+        p[1] = (unsigned char)((v >> 8) & 0xff);
+        p[2] = (unsigned char)((v >> 16) & 0xff);
+        p[3] = (unsigned char)((v >> 24) & 0xff);
+    };
+
+    put32(mo +  0, 0x950412de); // magic
+    put32(mo +  8, 2);          // number of strings
+    put32(mo + 12, 28);         // offset of original strings table
+    put32(mo + 16, 44);         // offset of translated strings table
+    // original strings table
+    put32(mo + 28, 0);  put32(mo + 32, 60); // ""
+    put32(mo + 36, 1);  put32(mo + 40, 61); // "x"
+    // translated strings table
+    put32(mo + 44, 0);          put32(mo + 48, 60); // ""
+    put32(mo + 52, 0xffffffff); put32(mo + 56, 63); // bogus length
+    mo[61] = 'x';
+    mo[63] = 'A'; // unterminated string at the very end of the buffer
+
+    wxCharTypeBuffer<char> data(reinterpret_cast<const char*>(mo), moLen);
+    std::unique_ptr<wxMsgCatalog>
+        cat(wxMsgCatalog::CreateFromData(data, "corrupt"));
+    CHECK_FALSE( cat );
+}
+
+TEST_CASE("wxTranslations::CorruptCatalogTables", "[translations]")
+{
+    // Build a minimal valid MO catalog containing just the (empty) header
+    // entry and then corrupt the fields of the file header describing the
+    // string tables, none of which used to be validated: the entries of the
+    // tables were read from wherever the header pointed to, including outside
+    // of the catalog data.
+    //
+    // As above, the backing array has one extra byte for the trailing NUL.
+    const size_t moLen = 48;
+    unsigned char mo[moLen + 1];
+    memset(mo, 0, sizeof(mo));
+
+    auto put32 = [](unsigned char* p, wxUint32 v)
+    {
+        p[0] = (unsigned char)(v & 0xff);
+        p[1] = (unsigned char)((v >> 8) & 0xff);
+        p[2] = (unsigned char)((v >> 16) & 0xff);
+        p[3] = (unsigned char)((v >> 24) & 0xff);
+    };
+
+    put32(mo +  0, 0x950412de); // magic
+    put32(mo +  8, 1);          // number of strings
+    put32(mo + 12, 28);         // offset of original strings table
+    put32(mo + 16, 36);         // offset of translated strings table
+    // original strings table
+    put32(mo + 28, 0);  put32(mo + 32, 44); // ""
+    // translated strings table
+    put32(mo + 36, 0);  put32(mo + 40, 44); // ""
+
+    bool valid = false;
+
+    SECTION("Valid")
+    {
+        valid = true;
+    }
+
+    SECTION("Original table past the end")
+    {
+        put32(mo + 12, moLen);
+    }
+
+    SECTION("Translated table past the end")
+    {
+        put32(mo + 16, moLen);
+    }
+
+    SECTION("Original table offset overflow")
+    {
+        put32(mo + 12, 0xfffffffc);
+    }
+
+    SECTION("Too many strings")
+    {
+        put32(mo + 8, 0x10000000);
+    }
+
+    SECTION("No strings")
+    {
+        // The header entry must not be read if there are no entries at all.
+        put32(mo + 8, 0);
+        put32(mo + 12, moLen);
+        put32(mo + 16, moLen);
+
+        // Such a catalog is useless, but it's not invalid.
+        valid = true;
+    }
+
+    wxCharTypeBuffer<char> data(reinterpret_cast<const char*>(mo), moLen);
+    std::unique_ptr<wxMsgCatalog>
+        cat(wxMsgCatalog::CreateFromData(data, "corrupt"));
+    if ( valid )
+        CHECK( cat );
+    else
+        CHECK_FALSE( cat );
+}
+
+TEST_CASE("wxTranslations::CorruptCatalogUnterminated", "[translations]")
+{
+    // Build a minimal MO catalog containing just the header entry, whose
+    // translation is stored in the very last bytes of the data. Every string
+    // in a catalog must be followed by a NUL which is not counted in its
+    // length, but StringAtOfs() used to only check that the string itself was
+    // inside the data and the code using the returned pointers as C strings
+    // (strstr() and strchr() in LoadData(), wxString ctor in FillHash()) read
+    // past the end of the buffer when this NUL was missing.
+    //
+    // Use a heap buffer of exactly the right size with a non-owning wrapper
+    // for the data to catch such reads when running under ASan.
+    const char* const charset = "Content-Type: text/plain; charset=UTF-8";
+    const size_t csetLen = strlen(charset);
+    const size_t ofsCharset = 45;
+    const size_t moLen = ofsCharset + csetLen + 1;
+    std::unique_ptr<unsigned char[]> mo(new unsigned char[moLen]);
+    memset(mo.get(), 0, moLen);
+
+    auto put32 = [](unsigned char* p, wxUint32 v)
+    {
+        p[0] = (unsigned char)(v & 0xff);
+        p[1] = (unsigned char)((v >> 8) & 0xff);
+        p[2] = (unsigned char)((v >> 16) & 0xff);
+        p[3] = (unsigned char)((v >> 24) & 0xff);
+    };
+
+    put32(mo.get() +  0, 0x950412de); // magic
+    put32(mo.get() +  8, 1);          // number of strings
+    put32(mo.get() + 12, 28);         // offset of original strings table
+    put32(mo.get() + 16, 36);         // offset of translated strings table
+    // original strings table
+    put32(mo.get() + 28, 0);        put32(mo.get() + 32, 44); // ""
+    // translated strings table
+    put32(mo.get() + 36, csetLen);  put32(mo.get() + 40, ofsCharset);
+    memcpy(mo.get() + ofsCharset, charset, csetLen);
+
+    bool valid = false;
+
+    SECTION("Valid")
+    {
+        valid = true;
+    }
+
+    SECTION("Unterminated header")
+    {
+        // Make the translation of the header occupy the last byte too, so
+        // that there is no NUL after it inside the data.
+        put32(mo.get() + 36, csetLen + 1);
+        mo[moLen - 1] = 'X';
+    }
+
+    SECTION("Empty string at the end")
+    {
+        // An empty string at the very end of the data isn't valid either, as
+        // it still needs its terminating NUL.
+        put32(mo.get() + 32, moLen);
+    }
+
+    std::unique_ptr<wxMsgCatalog> cat(wxMsgCatalog::CreateFromData(
+        wxCharBuffer::CreateNonOwned(
+            reinterpret_cast<const char*>(mo.get()), moLen
+        ),
+        "corrupt"
+    ));
+    if ( valid )
+        CHECK( cat );
+    else
+        CHECK_FALSE( cat );
+}
+
 TEST_CASE("wxTranslations::GetBestTranslation", "[translations]")
 {
-    wxFileTranslationsLoader::AddCatalogLookupPathPrefix("./intl");
+    TranslationsTestCatalogs catalogs;
 
-    const wxString domain("internat");
+    const wxString domain(GetTranslationsTestDomain());
 
     wxTranslations trans;
     wxON_BLOCK_EXIT1( wxUnsetEnv, "WXLANGUAGE" );

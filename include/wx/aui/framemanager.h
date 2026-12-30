@@ -26,6 +26,8 @@
 #include "wx/bmpbndl.h"
 #include "wx/overlay.h"
 
+#include <memory>
+
 enum wxAuiManagerDock
 {
     wxAUI_DOCK_NONE = 0,
@@ -152,8 +154,30 @@ extern WXDLLIMPEXP_AUI wxAuiDockInfo wxAuiNullDockInfo;
 extern WXDLLIMPEXP_AUI wxAuiPaneInfo wxAuiNullPaneInfo;
 
 
+// Basic information about a dock, used by wxAuiPaneInfo and wxAuiDockInfo.
+class wxAuiDockCoords
+{
+public:
+    wxAuiDockCoords()
+    {
+        dock_direction = 0;
+        dock_layer = 0;
+        dock_row = 0;
+    }
 
-class WXDLLIMPEXP_AUI wxAuiPaneInfo
+    bool IsHorizontal() const { return dock_direction == wxAUI_DOCK_TOP ||
+                             dock_direction == wxAUI_DOCK_BOTTOM; }
+    bool IsVertical() const { return dock_direction == wxAUI_DOCK_LEFT ||
+                             dock_direction == wxAUI_DOCK_RIGHT; }
+    bool IsVerticalOrCenter() const { return IsVertical() ||
+                             dock_direction == wxAUI_DOCK_CENTER; }
+
+    int dock_direction;     // dock direction (top, bottom, left, right, center)
+    int dock_layer;         // layer number (0 = innermost layer)
+    int dock_row;           // row number on the docking bar (0 = first row)
+};
+
+class WXDLLIMPEXP_AUI wxAuiPaneInfo : public wxAuiDockCoords
 {
 public:
 
@@ -169,8 +193,6 @@ public:
         frame = nullptr;
         state = 0;
         dock_direction = wxAUI_DOCK_LEFT;
-        dock_layer = 0;
-        dock_row = 0;
         dock_pos = 0;
         dock_size = 0;
         dock_proportion = 0;
@@ -188,10 +210,8 @@ public:
         // unsafe bits of "dest"
         source.window = window;
         source.frame = frame;
-        wxCHECK_RET(source.IsValid(),
-                    "window settings and pane settings are incompatible");
-        // now assign
-        *this = source;
+        if (source.IsValid())
+            *this = source;
     }
 
     bool IsOk() const { return window != nullptr; }
@@ -230,9 +250,8 @@ public:
     {
         wxAuiPaneInfo test(*this);
         test.window = w;
-        wxCHECK_MSG(test.IsValid(), *this,
-                    "window settings and pane settings are incompatible");
-        *this = test;
+        if ( test.IsValid() )
+            *this = test;
         return *this;
     }
     wxAuiPaneInfo& Name(const wxString& n) { name = n; return *this; }
@@ -243,9 +262,16 @@ public:
     wxAuiPaneInfo& Right() { dock_direction = wxAUI_DOCK_RIGHT; return *this; }
     wxAuiPaneInfo& Top() { dock_direction = wxAUI_DOCK_TOP; return *this; }
     wxAuiPaneInfo& Bottom() { dock_direction = wxAUI_DOCK_BOTTOM; return *this; }
-    wxAuiPaneInfo& Center() { dock_direction = wxAUI_DOCK_CENTER; return *this; }
-    wxAuiPaneInfo& Centre() { dock_direction = wxAUI_DOCK_CENTRE; return *this; }
-    wxAuiPaneInfo& Direction(int direction) { dock_direction = direction; return *this; }
+    wxAuiPaneInfo& Center() { dock_direction = wxAUI_DOCK_CENTER; return Layer(0).Row(0).Position(0); }
+    wxAuiPaneInfo& Centre() { dock_direction = wxAUI_DOCK_CENTRE; return Layer(0).Row(0).Position(0); }
+    wxAuiPaneInfo& Direction(int direction)
+    {
+        if (dock_direction == wxAUI_DOCK_CENTRE)
+            return Centre();
+
+        dock_direction = direction;
+        return *this;
+    }
     wxAuiPaneInfo& Layer(int layer) { dock_layer = layer; return *this; }
     wxAuiPaneInfo& Row(int row) { dock_row = row; return *this; }
     wxAuiPaneInfo& Position(int pos) { dock_pos = pos; return *this; }
@@ -298,9 +324,8 @@ public:
                  optionLeftDockable | optionRightDockable |
                  optionFloatable | optionMovable | optionResizable |
                  optionCaption | optionPaneBorder | buttonClose;
-        wxCHECK_MSG(test.IsValid(), *this,
-                    "window settings and pane settings are incompatible");
-        *this = test;
+        if (test.IsValid())
+            *this = test;
         return *this;
     }
 
@@ -328,9 +353,8 @@ public:
             test.state |= flag;
         else
             test.state &= ~flag;
-        wxCHECK_MSG(test.IsValid(), *this,
-                    "window settings and pane settings are incompatible");
-        *this = test;
+        if (test.IsValid())
+            *this = test;
         return *this;
     }
 
@@ -396,9 +420,6 @@ public:
     wxFrame* frame;       // floating frame window that holds the pane
     unsigned int state;   // a combination of wxPaneState values
 
-    int dock_direction;   // dock direction (top, bottom, left, right, center)
-    int dock_layer;       // layer number (0 = innermost layer)
-    int dock_row;         // row number on the docking bar (0 = first row)
     int dock_pos;         // position inside the row (0 = first position)
     int dock_size;        // size of the containing dock (0 if not set)
 
@@ -414,6 +435,8 @@ public:
 
     wxRect rect;              // current rectangle (populated by wxAUI)
 
+    // If the pane settings are internally consistent, return true, otherwise
+    // return false and trigger an assertion failure in debug builds.
     bool IsValid() const;
 };
 
@@ -428,9 +451,14 @@ using wxAuiPaneInfoArray = wxBaseObjectArray<wxAuiPaneInfo>;
 
 class WXDLLIMPEXP_FWD_AUI wxAuiFloatingFrame;
 
+// Private helper classes used to drag the panes under Wayland.
+class wxAuiPaneDragHandler;
+class wxTLWDragSession;
+
 class WXDLLIMPEXP_AUI wxAuiManager : public wxEvtHandler
 {
     friend class wxAuiFloatingFrame;
+    friend class wxAuiPaneDragHandler;
 
 public:
 
@@ -569,6 +597,9 @@ protected:
 
     void DoFrameLayout();
 
+    virtual bool CanAddPane(wxWindow* window,
+                            const wxAuiPaneInfo& paneInfo) const;
+
     void LayoutAddPane(wxSizer* container,
                        wxAuiDockInfo& dock,
                        wxAuiPaneInfo& pane,
@@ -603,6 +634,41 @@ protected:
     void OnFloatingPaneActivated(wxWindow* window);
     void OnFloatingPaneClosed(wxWindow* window, wxCloseEvent& evt);
     void OnFloatingPaneResized(wxWindow* window, const wxRect& rect);
+
+    // Common parts of OnFloatingPaneMoving() and OnFloatingPaneMoved() and of
+    // the drag session handlers below: "pt" is the current pointer position in
+    // screen coordinates and "offset" the position of the pointer inside the
+    // frame being dragged.
+    void DoMovePane(wxAuiPaneInfo& pane, const wxPoint& pt, const wxPoint& offset);
+    void DoDropPane(wxAuiPaneInfo& pane, const wxPoint& pt, const wxPoint& offset);
+    void DoEndMovePane(wxAuiPaneInfo& pane);
+
+    // Ensure that the panes of the dock containing the given pane use
+    // sequential positions after finishing dragging a toolbar pane.
+    void SaveDockPositions(const wxAuiPaneInfo& pane);
+
+    // Try to start dragging the given pane using the system drag support,
+    // "origin" is the window in which the mouse is currently captured.
+    void StartDragSession(wxAuiPaneInfo& pane, wxWindow* origin);
+
+    // By default the origin window is the managed window itself.
+    void StartDragSession(wxAuiPaneInfo& pane)
+    {
+        StartDragSession(pane, m_frame);
+    }
+
+    // Handlers for the drag session events, used under Wayland only, see
+    // wxAuiPaneDragHandler. Here "win" is the TLW under the pointer or null.
+    void OnPaneDragMove(wxWindow* paneWindow,
+                        wxWindow* win,
+                        const wxPoint& pt,
+                        const wxPoint& offset);
+    void OnPaneDragDrop(wxWindow* paneWindow,
+                        wxWindow* win,
+                        const wxPoint& pt,
+                        const wxPoint& offset);
+    void OnPaneDragEnd(wxWindow* paneWindow);
+
     void Render(wxDC* dc);
     void Repaint(wxDC* dc = nullptr);
     void ProcessMgrEvent(wxAuiManagerEvent& event);
@@ -640,6 +706,9 @@ protected:
     void OnHintFadeTimer(wxTimerEvent& evt);
     void OnFindManager(wxAuiManagerEvent& evt);
     void OnSysColourChanged(wxSysColourChangedEvent& event);
+#ifndef wxHAS_DPI_INDEPENDENT_PIXELS
+    void OnDPIChanged(wxDPIChangedEvent& event);
+#endif // !wxHAS_DPI_INDEPENDENT_PIXELS
 
 protected:
 
@@ -692,9 +761,6 @@ private:
     // m_actionPart. If m_actionPart is null, returns wxNOT_FOUND.
     int GetActionPartIndex() const;
 
-    // Return the size of the dock containing the given pane or 0 if not found.
-    int GetContainingDockSize(const wxAuiPaneInfo& paneInfo) const;
-
     // Get direction to use for minimizing the given pane docking direction.
     //
     // The returned value is one of 4 wxAUI_DOCK_{TOP,RIGHT,BOTTOM,LEFT} values
@@ -720,10 +786,17 @@ private:
     // Common part of ClosePane() and MinimizePane(): hide the pane window.
     void DoHidePaneWindow(wxAuiPaneInfo& paneInfo);
 
+    // Reparent the pane window back to the managed window and destroy the
+    // floating frame containing it, which must be non-null.
+    void DestroyFloatingFrame(wxAuiPaneInfo& paneInfo);
+
 
     // This flag is set to true if Update() is called while the window is
     // minimized, in which case we postpone updating it until it is restored.
     bool m_updateOnRestore = false;
+
+    // Number of (possibly nested) calls to DoFrameLayout() currently executing.
+    int m_frameLayoutDepth = 0;
 
     // Toolbars used to show minimized panes. Some, or all, of them can be null.
     //
@@ -738,6 +811,11 @@ private:
 
     // Style flags to use for the docks containing minimized panes.
     unsigned int m_minDockStyle = wxAUI_MIN_DOCK_DEFAULT;
+
+    // Non-null only while dragging a pane using the system drag machinery,
+    // which is currently only done under Wayland, where we can't move the
+    // floating frame ourselves.
+    std::unique_ptr<wxTLWDragSession> m_dragSession;
 
 #ifndef SWIG
     wxDECLARE_CLASS(wxAuiManager);
@@ -792,14 +870,11 @@ private:
 };
 
 
-class WXDLLIMPEXP_AUI wxAuiDockInfo
+class WXDLLIMPEXP_AUI wxAuiDockInfo : public wxAuiDockCoords
 {
 public:
     wxAuiDockInfo()
     {
-        dock_direction = 0;
-        dock_layer = 0;
-        dock_row = 0;
         size = 0;
         min_size = 0;
         resizable = true;
@@ -809,17 +884,10 @@ public:
     }
 
     bool IsOk() const { return dock_direction != 0; }
-    bool IsHorizontal() const { return dock_direction == wxAUI_DOCK_TOP ||
-                             dock_direction == wxAUI_DOCK_BOTTOM; }
-    bool IsVertical() const { return dock_direction == wxAUI_DOCK_LEFT ||
-                             dock_direction == wxAUI_DOCK_RIGHT ||
-                             dock_direction == wxAUI_DOCK_CENTER; }
+
 public:
     wxAuiPaneInfoPtrArray panes; // array of panes
     wxRect rect;              // current rectangle
-    int dock_direction;       // dock direction (top, bottom, left, right, center)
-    int dock_layer;           // layer number (0 = innermost layer)
-    int dock_row;             // row number on the docking bar (0 = first row)
     int size;                 // size of the dock
     int min_size;             // minimum size of a dock (0 if there is no min)
     bool resizable;           // flag indicating whether the dock is resizable

@@ -35,8 +35,6 @@ wxEND_EVENT_TABLE()
 // private classes
 // ----------------------------------------------------------------------------
 
-class wxToolBarTool;
-
 @interface wxUIToolbar : UIToolbar
 {
     NSMutableArray* mutableBarItems;
@@ -52,59 +50,24 @@ class wxToolBarTool;
 
 @end
 
-
-class wxToolBarTool : public wxToolBarToolBase
-{
-public:
-    wxToolBarTool(
-                  wxToolBar *tbar,
-                  int id,
-                  const wxString& label,
-                  const wxBitmapBundle& bmpNormal,
-                  const wxBitmapBundle& bmpDisabled,
-                  wxItemKind kind,
-                  wxObject *clientData,
-                  const wxString& shortHelp,
-                  const wxString& longHelp );
-
-    wxToolBarTool(wxToolBar *tbar, wxControl *control, const wxString& label);
-
-    virtual ~wxToolBarTool();
-
-    void Action()
-    {
-        wxToolBar *tbar = (wxToolBar*) GetToolBar();
-        if (CanBeToggled())
-        {
-            bool    shouldToggle;
-
-            shouldToggle = !IsToggled();
-            tbar->ToggleTool( GetId(), shouldToggle );
-        }
-
-        tbar->OnLeftClick( GetId(), IsToggled() );
-    }
-
-    void MakeStretchable() override;
-
-    UIBarButtonItem* GetUIBarButtonItem() const {return m_toolbarItem;}
-private:
-
-    void Init()
-    {
-        m_toolbarItem = nullptr;
-        m_index = -1;
-    }
-
-    void RemoveAssociation();
-
-    UIBarButtonItem* m_toolbarItem;
-    // position in its toolbar, -1 means not inserted
-    CFIndex m_index;
-};
-
 WX_DECLARE_HASH_MAP(WX_NSObject, wxToolBarTool*, wxPointerHash, wxPointerEqual, ToolBarToolMap);
 static ToolBarToolMap wxToolBarToolList;
+
+static void ToolAction(wxToolBarTool* tool)
+{
+    wxToolBar *tbar = (wxToolBar*) tool->GetToolBar();
+    if (tool->CanBeToggled())
+    {
+        bool    shouldToggle;
+
+        shouldToggle = !tool->IsToggled();
+        tbar->ToggleTool( tool->GetId(), shouldToggle );
+    }
+
+    tbar->OnLeftClick( tool->GetId(), tool->IsToggled() );
+}
+
+wxIMPLEMENT_CLASS(wxToolBarTool, wxToolBarToolBase);
 
 wxToolBarTool::wxToolBarTool(
                              wxToolBar *tbar,
@@ -141,7 +104,11 @@ wxToolBarToolBase(
         if ( id == wxID_OK )
             style = UIBarButtonItemStyleDone;
         else
+        {
+            wxGCC_WARNING_SUPPRESS(deprecated-declarations)
             style = UIBarButtonItemStyleBordered;
+            wxGCC_WARNING_RESTORE(deprecated-declarations)
+        }
 
         bui = [bui initWithTitle:wxCFStringRef(label).AsNSString() style:style target:toolbar
                       action:@selector(clickedAction:)];
@@ -253,17 +220,18 @@ bool wxToolBar::Create(
 
     FixupStyle();
 
-    CGRect r = CGRectMake( pos.x, pos.y, size.x, size.y) ;
-
     wxUIToolbar* toolbar = [[wxUIToolbar alloc] init];
     [toolbar sizeToFit];
 
     switch ( [[UIApplication sharedApplication] statusBarStyle] )
     {
+        wxGCC_WARNING_SUPPRESS(deprecated-declarations)
         case UIStatusBarStyleBlackOpaque:
             toolbar.barStyle = UIBarStyleBlack;
             break;
+
         case UIStatusBarStyleBlackTranslucent:
+        wxGCC_WARNING_RESTORE(deprecated-declarations)
             toolbar.barStyle = UIBarStyleBlack;
             toolbar.translucent = YES;
             break;
@@ -347,12 +315,12 @@ void wxToolBar::SetToolDisabledBitmap( int id, const wxBitmapBundle& bitmap )
     }
 }
 
-wxToolBarToolBase *wxToolBar::FindToolForPosition(wxCoord x, wxCoord y) const
+wxToolBarToolBase *wxToolBar::FindToolForPosition(wxCoord /*x*/, wxCoord /*y*/) const
 {
     return nullptr;
 }
 
-void wxToolBar::DoEnableTool(wxToolBarToolBase *t, bool enable)
+void wxToolBar::DoEnableTool(wxToolBarToolBase* /*t*/, bool /*enable*/)
 {
     /*
     if ( t != nullptr )
@@ -360,7 +328,7 @@ void wxToolBar::DoEnableTool(wxToolBarToolBase *t, bool enable)
      */
 }
 
-void wxToolBar::DoToggleTool(wxToolBarToolBase *t, bool toggle)
+void wxToolBar::DoToggleTool(wxToolBarToolBase* /*t*/, bool /*toggle*/)
 {
     /*
     wxToolBarTool *tool = (wxToolBarTool *)t;
@@ -374,8 +342,6 @@ bool wxToolBar::DoInsertTool(size_t pos, wxToolBarToolBase *toolBase)
     wxToolBarTool *tool = static_cast< wxToolBarTool*>(toolBase );
     if (tool == nullptr)
         return false;
-
-    wxSize toolSize = GetToolSize();
 
     switch (tool->GetStyle())
     {
@@ -405,10 +371,8 @@ void wxToolBar::DoSetToggle(wxToolBarToolBase *WXUNUSED(tool), bool WXUNUSED(tog
     wxFAIL_MSG( wxT("not implemented") );
 }
 
-bool wxToolBar::DoDeleteTool(size_t pos, wxToolBarToolBase *toolbase)
+bool wxToolBar::DoDeleteTool(size_t pos, wxToolBarToolBase* /*toolbase*/)
 {
-    wxToolBarTool* tool = static_cast< wxToolBarTool*>(toolbase );
-
     [(wxUIToolbar*)m_macToolbar removeTool:pos];
 
     return true;
@@ -436,7 +400,7 @@ void wxToolBar::SetWindowStyleFlag( long style )
     ToolBarToolMap::iterator node = wxToolBarToolList.find(sender);
 
     if ( node != wxToolBarToolList.end() )
-        node->second->Action();
+        ToolAction(node->second);
 }
 
 - (void)insertTool:(UIBarButtonItem*) item atIndex:(size_t) pos

@@ -130,14 +130,28 @@ TEST_CASE_METHOD(LogTestCase, "wxLog::Trace", "[log]")
 
     wxLog::AddTraceMask(TEST_MASK);
     TraceTest("Shown");
-    CPPUNIT_ASSERT_EQUAL( wxString::Format("(%s) Shown", TEST_MASK),
-                          m_log->GetLog(wxLOG_Trace) );
+    CHECK( m_log->GetLog(wxLOG_Trace) == wxString::Format("(%s) Shown", TEST_MASK) );
 
     wxLog::RemoveTraceMask(TEST_MASK);
     m_log->Clear();
 
     TraceTest("Not shown again");
     CHECK( m_log->GetLog(wxLOG_Trace) == "" );
+
+    // Check that the arguments are not evaluated if the mask is disabled.
+    int evaluated = 0;
+    const auto getArg = [&evaluated]() { return ++evaluated; };
+
+    wxLogTrace(TEST_MASK, "Not evaluated: %d", getArg());
+    CHECK( evaluated == 0 );
+    CHECK( m_log->GetLog(wxLOG_Trace) == "" );
+
+    wxLog::AddTraceMask(TEST_MASK);
+    wxLogTrace(TEST_MASK, "Evaluated: %d", getArg());
+    CHECK( evaluated == 1 );
+    CHECK( m_log->GetLog(wxLOG_Trace) == wxString::Format("(%s) Evaluated: 1", TEST_MASK) );
+
+    wxLog::RemoveTraceMask(TEST_MASK);
 }
 
 #endif // wxDEBUG_LEVEL

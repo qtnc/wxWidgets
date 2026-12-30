@@ -40,6 +40,8 @@ wxBEGIN_EVENT_TABLE(wxRearrangeList, wxCheckListBox)
     EVT_CHECKLISTBOX(wxID_ANY, wxRearrangeList::OnCheck)
 wxEND_EVENT_TABLE()
 
+wxIMPLEMENT_CLASS(wxRearrangeList, wxCheckListBox);
+
 bool wxRearrangeList::Create(wxWindow *parent,
                              wxWindowID id,
                              const wxPoint& pos,
@@ -207,19 +209,18 @@ void wxRearrangeList::DoDeleteOneItem(unsigned int n)
         idxDeleted = ~idxDeleted;
     m_order.RemoveAt(n);
     // Remaining items have to be reindexed.
-    for( size_t i = 0; i < m_order.size(); i++ )
+    for ( auto& idx : m_order )
     {
-        int idx = m_order[i];
         if ( idx < 0 )
         {
             idx = ~idx;
             if ( idx > idxDeleted )
-                m_order[i] = ~(idx-1);
+                idx = ~(idx-1);
         }
         else
         {
             if ( idx > idxDeleted )
-                m_order[i] = idx-1;
+                idx = idx-1;
         }
     }
 }
@@ -241,6 +242,8 @@ wxBEGIN_EVENT_TABLE(wxRearrangeCtrl, wxPanel)
     EVT_BUTTON(wxID_UP, wxRearrangeCtrl::OnButton)
     EVT_BUTTON(wxID_DOWN, wxRearrangeCtrl::OnButton)
 wxEND_EVENT_TABLE()
+
+wxIMPLEMENT_CLASS(wxRearrangeCtrl, wxPanel);
 
 void wxRearrangeCtrl::Init()
 {
@@ -317,6 +320,8 @@ enum wxRearrangeDialogSizerPositions
 };
 
 } // anonymous namespace
+
+wxIMPLEMENT_CLASS(wxRearrangeDialog, wxDialog);
 
 bool wxRearrangeDialog::Create(wxWindow *parent,
                                const wxString& message,

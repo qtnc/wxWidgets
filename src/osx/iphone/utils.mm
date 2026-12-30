@@ -42,6 +42,24 @@
 // Common Event Support
 // ----------------------------------------------------------------------------
 
+#if wxOSX_IPHONE_USE_UISCENE
+
+@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@end
+
+@implementation SceneDelegate
+
+@synthesize window = _window;
+
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    wxTheApp->OSXSetCurrentUIScene(scene, session, connectionOptions);
+    wxTheApp->OSXCallOnInitOnce();
+}
+
+@end
+
+#endif // wxOSX_IPHONE_USE_UISCENE
+
 @interface wxAppDelegate : UIResponder <UIApplicationDelegate> {
 }
 
@@ -83,7 +101,24 @@
 }
 #endif
 
+#if wxOSX_IPHONE_USE_UISCENE
+
+- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options
+{
+    return (UISceneConfiguration*) wxTheApp->OSXCreateConfigurationForSession(connectingSceneSession, options);
+}
+#endif
+
 @end
+
+#if wxOSX_IPHONE_USE_UISCENE
+WX_UISceneConfiguration wxApp::OSXCreateConfigurationForSession(WX_UISceneSession connectingSceneSession, WX_UISceneConnectionOptions options)
+{
+    UISceneConfiguration *configuration = [[UISceneConfiguration alloc] initWithName:nil sessionRole:connectingSceneSession.role];
+    configuration.delegateClass = SceneDelegate.class;
+    return configuration;
+}
+#endif
 
 bool wxApp::CallOnInit()
 {
@@ -121,8 +156,10 @@ void wxBell()
 
 bool wxDoLaunchDefaultBrowser(const wxLaunchBrowserParams& params)
 {
+    wxGCC_WARNING_SUPPRESS(deprecated-declarations)
     return [[UIApplication sharedApplication] openURL:[NSURL URLWithString:wxCFStringRef(params.url).AsNSString()]]
         == YES;
+    wxGCC_WARNING_RESTORE(deprecated-declarations)
 }
 
 // TODO : reorganize
@@ -231,7 +268,7 @@ bool wxIsBusy()
     return (gs_wxBusyCursorCount > 0);
 }
 
-bool wxGetKeyState (wxKeyCode key)
+bool wxGetKeyState (wxKeyCode /*key*/)
 {
     return false;
 }

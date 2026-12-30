@@ -52,6 +52,9 @@ public:
 
     virtual void SetWindowStyleFlag(long style) override;
 
+    virtual bool MSWHandleMessage(WXLRESULT* result, WXUINT message,
+                                  WXWPARAM wParam, WXLPARAM lParam) override;
+
 protected:
     virtual wxSize DoGetBestSize() const override;
 
@@ -61,6 +64,9 @@ protected:
 
     void MSWOnClick(wxMouseEvent& event);
     void MSWOnDoubleClick(wxMouseEvent& event);
+
+    virtual void MSWGetDarkModeSupport(MSWDarkModeSupport& support) const override;
+    virtual void MSWSetDarkOrLightMode() override;
 
 private:
     void Init();
@@ -78,7 +84,6 @@ private:
     // redisplay holidays
     virtual void RefreshHolidays() override { UpdateMarks(); }
 
-
     // current date, we need to store it instead of simply retrieving it from
     // the control as needed in order to be able to generate the correct events
     // from MSWOnNotify()
@@ -90,6 +95,8 @@ private:
     // the same but indicating whether a day is a holiday or not
     wxUint32 m_holidays;
 
+    // The mouse position, for dark mode painting.
+    wxDateTime m_mousePos;
 
     wxDECLARE_DYNAMIC_CLASS(wxCalendarCtrl);
     wxDECLARE_NO_COPY_CLASS(wxCalendarCtrl);

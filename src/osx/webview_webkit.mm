@@ -546,6 +546,43 @@ void wxWebViewWebKit::Print(const wxPrintData& printData, int WXUNUSED(flags))
 }
 #endif // wxUSE_PRINTING_ARCHITECTURE
 
+bool wxWebViewWebKit::PrintToPDF(const wxString& filePath)
+{
+    if (!m_webView)
+        return false;
+
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_11_0
+    if (WX_IS_MACOS_AVAILABLE(11, 0))
+    {
+        const wxString filePathCopy = filePath;
+        [m_webView createPDFWithConfiguration:nil
+                            completionHandler:^(NSData* pdfData, NSError* error)
+        {
+            bool success = (error == nil && pdfData != nil);
+            if (success)
+                success = [pdfData writeToFile:wxCFStringRef(filePathCopy).AsNSString()
+                                    atomically:YES];
+            wxWebViewEvent event(wxEVT_WEBVIEW_PDF_SAVED, GetId(), filePathCopy, wxString());
+            event.SetInt(success ? 1 : 0);
+            event.SetEventObject(this);
+            ProcessWindowEvent(event);
+        }];
+        return true;
+    }
+#else
+    wxUnusedVar(filePath);
+#endif // macOS 11.0+
+    return false;
+}
+
+#if wxUSE_PRINTING_ARCHITECTURE
+bool wxWebViewWebKit::PrintToPDF(const wxString& filePath, const wxPrintData& WXUNUSED(printData))
+{
+    // WKWebView's PDF export doesn't expose paper size or orientation settings.
+    return PrintToPDF(filePath);
+}
+#endif // wxUSE_PRINTING_ARCHITECTURE
+
 void wxWebViewWebKit::SetEditable(bool WXUNUSED(enable))
 {
 }
@@ -590,6 +627,7 @@ bool wxWebViewWebKit::SetUserAgent(const wxString& userAgent)
         return false;
 }
 
+#if wxUSE_DATETIME
 bool wxWebViewWebKit::ClearBrowsingData(int types, wxDateTime since)
 {
     if ( WX_IS_MACOS_AVAILABLE(10, 11) )
@@ -645,6 +683,7 @@ bool wxWebViewWebKit::ClearBrowsingData(int types, wxDateTime since)
     else
         return false;
 }
+#endif // wxUSE_DATETIME
 
 void wxWebViewWebKit::SetZoomType(wxWebViewZoomType zoomType)
 {
@@ -702,8 +741,16 @@ bool wxWebViewWebKit::AddScriptMessageHandler(const wxString& name)
     // Make webkit message handler available under common name
     wxString js = wxString::Format("window.%s = window.webkit.messageHandlers.%s;",
             name, name);
+
+    // AddUserScript() injects the alias into every *future* document load.
     AddUserScript(js);
-    RunScript(js);
+
+    // Inject into the already-loaded document without blocking, as using
+    // RunScript() would have done. This is important because when this view is
+    // off-screen / backgrounded, macOS can throttle its WebContent process so
+    // that it just blocks forever and the main thread hangs (see #27259).
+    [m_webView evaluateJavaScript:wxCFStringRef(js).AsNSString()
+                completionHandler:nil];
     return true;
 }
 
@@ -985,6 +1032,14 @@ void wxWebViewWebKit::RegisterHandler(wxSharedPtr<wxWebViewHandler> handler)
         if (webKitWindow && webKitWindow->GetEventHandler())
             webKitWindow->GetEventHandler()->ProcessEvent(event);
     }
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+    // WebKit doesn't tell us why the process terminated, so we can only
+    // use the generic explanation here.
+    if (webKitWindow)
+        webKitWindow->NotifyWebViewFailed(_("The web content process exited unexpectedly."));
 }
 
 wxString nsErrorToWxHtmlError(NSError* error, wxWebViewNavigationError* out)

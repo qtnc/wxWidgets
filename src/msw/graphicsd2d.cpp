@@ -11,6 +11,8 @@
 
 #if wxUSE_GRAPHICS_DIRECT2D
 
+wxGCC_WARNING_SUPPRESS(double-promotion)
+
 // Minimum supported client: Windows 8 and Platform Update for Windows 7
 #define wxD2D_DEVICE_CONTEXT_SUPPORTED 0
 
@@ -31,10 +33,7 @@
 // in the standard d2d1helper.h header resulting in C4458 with VC14,
 // so disable this warning for this file as there is no other way to
 // avoid it.
-#ifdef __VISUALC__
-    #pragma warning(push)
-    #pragma warning(disable:4458) // declaration of 'xxx' hides class member
-#endif
+wxMSVC_WARNING_SUPPRESS(4458) // declaration of 'xxx' hides class member
 
 #include "wx/msw/private/graphicsd2d.h"
 
@@ -50,9 +49,7 @@
 #include <dxgi1_2.h>
 #endif
 
-#ifdef __VISUALC__
-    #pragma warning(pop)
-#endif
+wxMSVC_WARNING_RESTORE(4458)
 
 #include <float.h> // for FLT_MAX, FLT_MIN
 
@@ -4063,9 +4060,22 @@ private:
     D2D1::Matrix3x2F m_inheritedTransform;
     D2D1::Matrix3x2F m_initTransform;
     D2D1::Matrix3x2F m_initTransformInv;
+
+    // The upper-left corner of the bounding rectangle passed to BindDC().
+    // The bounding rectangle passed to BindDC() defines the portion of the HDC
+    // to which the Direct2D render target is bound and determines how the render
+    // target's coordinates map to the underlying HDC. If the native HDC returned
+    // by GetNativeHDC() has been scrolled (i.e., its viewport or window origin
+    // has changed), this offset must be taken into account when drawing directly
+    // through the native HDC. Otherwise, drawing operations may be misplaced
+    // relative to those performed through Direct2D.
+    wxPoint m_clipOffset;
+
     // Clipping box
     bool m_isClipBoxValid;
     double m_clipX1, m_clipY1, m_clipX2, m_clipY2;
+
+    wxLayoutDirection m_layoutDir = wxLayout_Default;
 
 private:
     wxDECLARE_NO_COPY_CLASS(wxD2DContext);
@@ -4125,6 +4135,9 @@ wxD2DContext::wxD2DContext(wxGraphicsRenderer* renderer,
     RECT r = wxGetWindowRect(hwnd);
     m_width = r.right - r.left;
     m_height = r.bottom - r.top;
+
+    m_layoutDir = window->GetLayoutDirection();
+
     Init();
 }
 
@@ -4154,6 +4167,8 @@ wxD2DContext::wxD2DContext(wxGraphicsRenderer* renderer,
     wxPoint org = dc.GetDeviceOrigin();
     m_inheritedTransform = D2D1::Matrix3x2F::Translation(org.x / sx, org.y / sy);
 
+    m_layoutDir = dc.GetLayoutDirection();
+
     Init();
 }
 
@@ -4170,6 +4185,10 @@ wxD2DContext::wxD2DContext(wxGraphicsRenderer* renderer, ID2D1Factory* direct2dF
     }
     m_width = r.right - r.left;
     m_height = r.bottom - r.top;
+
+    m_layoutDir = (::GetLayout(hdc) & LAYOUT_RTL) != 0
+                ? wxLayout_RightToLeft : wxLayout_LeftToRight;
+
     Init();
 }
 
@@ -4822,11 +4841,42 @@ void wxD2DContext::DoDrawText(const wxString& str, wxDouble x, wxDouble y)
 
     wxCOMPtr<IDWriteTextLayout> textLayout = fontData->CreateTextLayout(str);
 
+    wxGraphicsMatrix oldMatrix;
+
+    if ( m_layoutDir == wxLayout_RightToLeft )
+    {
+        wxDouble width;
+        GetTextExtent(str, &width, nullptr, nullptr, nullptr);
+
+        oldMatrix = GetTransform(); // save old matrix
+        wxGraphicsMatrix matrixRTL = CreateMatrix();
+        // Alternatively, we can translate to (x+width, y) and pass (0, 0) to
+        // GetRenderTarget()->DrawTextLayout() below.
+        matrixRTL.Translate(2*x+width, 0);
+        matrixRTL.Scale(-1, 1);
+        ConcatTransform(matrixRTL);
+
+        textLayout->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        textLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+    }
+
+    // Enable colour font option when supported (Windows 8.1 and later).
+    static const auto drawTextOptions = wxCheckOsVersion(6, 3)
+        ? D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
+        : D2D1_DRAW_TEXT_OPTIONS_NONE;
+
     // Render the text
     GetRenderTarget()->DrawTextLayout(
         D2D1::Point2F(x, y),
         textLayout,
-        fontData->GetBrushData().GetBrush());
+        fontData->GetBrushData().GetBrush(),
+        drawTextOptions);
+
+    if ( m_layoutDir == wxLayout_RightToLeft )
+    {
+        // Restore old matrix
+        SetTransform(oldMatrix);
+    }
 }
 
 bool wxD2DContext::EnsureInitialized()
@@ -4836,6 +4886,8 @@ bool wxD2DContext::EnsureInitialized()
         return false;
 
     m_target->GetTransform(&m_initTransform);
+    m_clipOffset.x = wxRound(m_initTransform._31);
+    m_clipOffset.y = wxRound(m_initTransform._32);
     m_initTransform = m_initTransform * m_inheritedTransform;
     wxASSERT(m_initTransform.IsInvertible());
     m_initTransformInv = m_initTransform;
@@ -5047,6 +5099,12 @@ WXHDC wxD2DContext::GetNativeHDC()
     HDC hdc;
     HRESULT hr = m_gdiRenderTarget->GetDC(D2D1_DC_INITIALIZE_MODE_COPY, &hdc);
     wxCHECK_MSG(SUCCEEDED(hr), nullptr, wxString::Format("Can't get HDC from Direct2D context (hr=%x)", hr));
+
+    if ( m_clipOffset.x != 0 || m_clipOffset.y != 0 )
+    {
+        ::OffsetViewportOrgEx(hdc, m_clipOffset.x, m_clipOffset.y, nullptr);
+    }
+
     return hdc;
 };
 

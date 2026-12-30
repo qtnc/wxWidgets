@@ -113,7 +113,11 @@ enum
     TextEntry_AutoCompleteKeyLength,
 
     TextEntry_SetHint,
-    TextEntry_End
+    TextEntry_End,
+
+    Theme_Light,
+    Theme_Dark,
+    Theme_System,
 };
 
 const wxChar *WidgetsCategories[MAX_PAGES] = {
@@ -248,10 +252,15 @@ protected:
     {
         event.Enable( CurrentPage()->GetTextEntry() != nullptr );
     }
+
+    void OnTheme(wxCommandEvent& event);
 #endif // wxUSE_MENUS
 
     // initialize the book: add all pages to it
     void InitBook();
+
+    // update the images when switching between light and dark appearance
+    void OnSysColourChanged(wxSysColourChangedEvent& event);
 
     // return the currently selected page (never null)
     WidgetsPage *CurrentPage();
@@ -270,6 +279,9 @@ private:
 
     // the book containing the test pages
     WidgetsBookCtrl *m_book;
+
+    // the images used by the book(s)
+    std::vector<wxBitmapBundle> m_images;
 
     // any class wishing to process wxWidgets events must use this macro
     wxDECLARE_EVENT_TABLE();
@@ -375,6 +387,10 @@ wxBEGIN_EVENT_TABLE(WidgetsFrame, wxFrame)
                         WidgetsFrame::OnUpdateTextUI)
 
     EVT_MENU(wxID_EXIT, WidgetsFrame::OnExit)
+
+    EVT_MENU(Theme_Light, WidgetsFrame::OnTheme)
+    EVT_MENU(Theme_Dark, WidgetsFrame::OnTheme)
+    EVT_MENU(Theme_System, WidgetsFrame::OnTheme)
 #endif // wxUSE_MENUS
 wxEND_EVENT_TABLE()
 
@@ -584,6 +600,12 @@ WidgetsFrame::WidgetsFrame(const wxString& title)
 
     InitBook();
 
+    wxMenu* menuTheme = new wxMenu;
+    menuTheme->AppendRadioItem(Theme_System, "&System");
+    menuTheme->AppendRadioItem(Theme_Light, "&Light");
+    menuTheme->AppendRadioItem(Theme_Dark, "&Dark");
+    mbar->Append(menuTheme, "T&heme");
+
     // the lower one only has the log listbox and a button to clear it
 #if USE_LOG
     wxStaticBoxSizer *sizerDown = new wxStaticBoxSizer(wxVERTICAL, m_panel, "&Log window");
@@ -591,7 +613,7 @@ WidgetsFrame::WidgetsFrame(const wxString& title)
 
     m_lboxLog = new wxListBox(sizerDownBox, wxID_ANY);
     sizerDown->Add(m_lboxLog, wxSizerFlags(1).Expand().Border());
-    sizerDown->SetMinSize(100, 150);
+    sizerDown->SetMinSize(FromDIP(wxSize(100, 150)));
 #else
     wxSizer *sizerDown = new wxBoxSizer(wxVERTICAL);
 #endif // USE_LOG
@@ -601,7 +623,7 @@ WidgetsFrame::WidgetsFrame(const wxString& title)
 #if USE_LOG
     btn = new wxButton(sizerDownBox, Widgets_ClearLog, "Clear &log");
     sizerBtns->Add(btn);
-    sizerBtns->AddSpacer(10);
+    sizerBtns->AddSpacer(FromDIP(10));
 #endif // USE_LOG
     btn = new wxButton(sizerDownBox, Widgets_Quit, "E&xit");
     sizerBtns->Add(btn);
@@ -609,8 +631,8 @@ WidgetsFrame::WidgetsFrame(const wxString& title)
 
     // put everything together
     sizerTop->Add(m_book, wxSizerFlags(1).Expand().DoubleBorder(wxALL & ~(wxTOP | wxBOTTOM)));
-    sizerTop->AddSpacer(5);
-    sizerTop->Add(sizerDown, wxSizerFlags(0).Expand().DoubleBorder(wxALL & ~wxTOP));
+    sizerTop->AddSpacer(FromDIP(5));
+    sizerTop->Add(sizerDown, wxSizerFlags().Expand().DoubleBorder(wxALL & ~wxTOP));
 
     m_panel->SetSizer(sizerTop);
 
@@ -631,8 +653,7 @@ WidgetsFrame::WidgetsFrame(const wxString& title)
 
 void WidgetsFrame::InitBook()
 {
-    wxVector<wxBitmapBundle> imageList;
-    imageList.push_back(WidgetsPage::CreateBitmapBundle(sample_xpm));
+    m_images.push_back(WidgetsPage::CreateBitmapBundle(sample_xpm));
 
 #if !USE_TREEBOOK
     WidgetsBookCtrl *books[MAX_PAGES];
@@ -675,7 +696,7 @@ void WidgetsFrame::InitBook()
 #else
                                  books[cat]
 #endif
-                                 , imageList);
+                                 , m_images);
             pages[cat].push_back(page);
 
             labels[cat].Add(info->GetLabel());
@@ -700,7 +721,7 @@ void WidgetsFrame::InitBook()
 
     GetMenuBar()->Append(menuPages, "&Page");
 
-    m_book->SetImages(imageList);
+    m_book->SetImages(m_images);
 
     for ( cat = 0; cat < MAX_PAGES; cat++ )
     {
@@ -708,7 +729,7 @@ void WidgetsFrame::InitBook()
         m_book->AddPage(nullptr,WidgetsCategories[cat],false,0);
 #else
         m_book->AddPage(books[cat],WidgetsCategories[cat],false,0);
-        books[cat]->SetImages(imageList);
+        books[cat]->SetImages(m_images);
 #endif
 
         // now do add them
@@ -730,6 +751,7 @@ void WidgetsFrame::InitBook()
     }
 
     Bind(wxEVT_COMMAND_WIDGETS_PAGE_CHANGED, &WidgetsFrame::OnPageChanged, this);
+    Bind(wxEVT_SYS_COLOUR_CHANGED, &WidgetsFrame::OnSysColourChanged, this);
 
     const bool pageSet = wxPersistentRegisterAndRestore(m_book);
 
@@ -754,6 +776,19 @@ void WidgetsFrame::InitBook()
         m_book->SetSelection(0);
     }
 #endif // USE_TREEBOOK
+}
+
+void WidgetsFrame::OnSysColourChanged(wxSysColourChangedEvent& event)
+{
+    event.Skip();
+
+    // The icon bundles return the bitmaps appropriate for the current
+    // appearance, so just set them again to update the image list(s).
+    m_book->SetImages(m_images);
+#if !USE_TREEBOOK
+    for ( size_t n = 0; n < m_book->GetPageCount(); n++ )
+        wxStaticCast(m_book->GetPage(n), WidgetsBookCtrl)->SetImages(m_images);
+#endif // !USE_TREEBOOK
 }
 
 WidgetsPage *WidgetsFrame::CurrentPage()
@@ -1179,7 +1214,7 @@ void WidgetsFrame::DoUseCustomAutoComplete(size_t minLength)
 
                 ~LogCompletions()
                 {
-                    wxLogMessage("Returning %lu possible completions for "
+                    wxLogMessage("Returning %zu possible completions for "
                                  "prefix \"%s\"",
                                  m_res.size(), m_prefix);
                 }
@@ -1299,6 +1334,25 @@ void WidgetsFrame::OnSetHint(wxCommandEvent& WXUNUSED(event))
     }
 }
 
+void WidgetsFrame::OnTheme(wxCommandEvent& event)
+{
+    wxApp::Appearance appearance;
+    switch ( event.GetId() )
+    {
+        case Theme_Dark:
+            appearance = wxApp::Appearance::Dark;
+            break;
+        case Theme_Light:
+            appearance = wxApp::Appearance::Light;
+            break;
+        default:
+            appearance = wxApp::Appearance::System;
+            break;
+    }
+    if ( wxTheApp->SetAppearance(appearance) == wxApp::AppearanceResult::Failure)
+        wxLogMessage("SetAppearance: failure");
+}
+
 #endif // wxUSE_MENUS
 
 // ----------------------------------------------------------------------------
@@ -1402,12 +1456,12 @@ WidgetsPageInfo *WidgetsPage::ms_widgetPages = nullptr;
 
 WidgetsPage::WidgetsPage(WidgetsBookCtrl *book,
                          wxVector<wxBitmapBundle>& imaglist,
-                         const char *const icon[])
+                         WidgetsIcon icon)
            : wxScrolledWindow(book, wxID_ANY,
                      wxDefaultPosition, wxDefaultSize,
                      wxCLIP_CHILDREN | wxTAB_TRAVERSAL)
 {
-    imaglist.push_back(CreateBitmapBundle(icon));
+    imaglist.push_back(CreateWidgetsIconBundle(icon));
 }
 
 wxBitmapBundle WidgetsPage::CreateBitmapBundle(const char* const icon[])
@@ -1479,7 +1533,7 @@ wxSizer *WidgetsPage::CreateSizerWithText(wxControl *control,
     wxTextCtrl *text = new wxTextCtrl(control->GetParent(), id, wxEmptyString,
         wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
 
-    sizerRow->Add(control, wxSizerFlags(0).Border(wxRIGHT).CentreVertical());
+    sizerRow->Add(control, wxSizerFlags().Border(wxRIGHT).CentreVertical());
     sizerRow->Add(text, wxSizerFlags(1).Border(wxLEFT).CentreVertical());
 
     if ( ppText )
@@ -1515,7 +1569,7 @@ wxCheckBox *WidgetsPage::CreateCheckBoxAndAddToSizer(wxSizer *sizer,
 {
     wxCheckBox *checkbox = new wxCheckBox(statBoxParent ? statBoxParent: this, id, label);
     sizer->Add(checkbox, wxSizerFlags().HorzBorder());
-    sizer->AddSpacer(2);
+    sizer->AddSpacer(FromDIP(2));
 
     return checkbox;
 }

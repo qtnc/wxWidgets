@@ -134,6 +134,10 @@ public:
     // when EOF is reached or an error occurs
     wxInputStream& Read(wxOutputStream& streamOut);
 
+    // copy the entire contents of this stream into buffer, stopping only
+    // when EOF is reached or an error occurs
+    bool Read(std::vector<wxUint8>& buffer);
+
 
     // status functions
     // ----------------
@@ -584,6 +588,9 @@ protected:
     wxStreamBuffer *m_i_streambuf;
 
     wxDECLARE_NO_COPY_CLASS(wxBufferedInputStream);
+
+private:
+    wxDECLARE_CLASS(wxBufferedInputStream);
 };
 
 // ----------------------------------------------------------------------------
@@ -631,6 +638,9 @@ protected:
     wxStreamBuffer *m_o_streambuf;
 
     wxDECLARE_NO_COPY_CLASS(wxBufferedOutputStream);
+
+private:
+    wxDECLARE_CLASS(wxBufferedOutputStream);
 };
 
 // ---------------------------------------------------------------------------
@@ -678,6 +688,9 @@ protected:
     void InitParentStream(wxInputStream* stream);
 
     wxDECLARE_NO_COPY_CLASS(wxWrapperInputStream);
+
+private:
+    wxDECLARE_CLASS(wxWrapperInputStream);
 };
 
 // ----------------------------------------------------------------------------

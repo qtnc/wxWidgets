@@ -68,10 +68,14 @@ public:
 
     // implementation from now on
     virtual void GTKHandleRealized() override;
+    virtual void GTKHandleUnrealized() override;
 
 #ifdef __WXGTK3__
     wxSize m_size;
 #endif
+
+protected:
+    virtual void GTKOnWidgetCreated() override;
 
 private:
     wxDECLARE_CLASS(wxGLCanvas);

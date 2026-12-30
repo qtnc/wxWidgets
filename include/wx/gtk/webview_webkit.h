@@ -19,6 +19,8 @@
 #if wxUSE_WEBVIEW_WEBKIT2
 #include <glib.h>
 #include <gio/gio.h>
+
+#include <unordered_map>
 #endif
 
 typedef struct _WebKitWebView WebKitWebView;
@@ -42,7 +44,7 @@ public:
 
     virtual bool Create(wxWindow *parent,
            wxWindowID id = wxID_ANY,
-           const wxString& url = wxWebViewDefaultURLStr,
+           const wxString& url = wxASCII_STR(wxWebViewDefaultURLStr),
            const wxPoint& pos = wxDefaultPosition,
            const wxSize& size = wxDefaultSize, long style = 0,
            const wxString& name = wxASCII_STR(wxWebViewNameStr)) override;
@@ -80,6 +82,12 @@ public:
     virtual void Print(const wxPrintData& printData, int flags = wxWEBVIEW_PRINT_HIDE_HEADER_FOOTER) override;
 #else
     using wxWebView::Print;
+#endif
+#endif
+#if wxUSE_WEBVIEW_WEBKIT2
+    virtual bool PrintToPDF(const wxString& filePath) override;
+#if wxUSE_PRINTING_ARCHITECTURE
+    virtual bool PrintToPDF(const wxString& filePath, const wxPrintData& printData) override;
 #endif
 #endif
     virtual bool IsBusy() const override;
@@ -133,8 +141,10 @@ public:
     virtual bool AddUserScript(const wxString& javascript,
         wxWebViewUserScriptInjectionTime injectionTime = wxWEBVIEW_INJECT_AT_DOCUMENT_START) override;
     virtual void RemoveAllUserScripts() override;
+#if wxUSE_DATETIME
     virtual bool ClearBrowsingData(int types = wxWEBVIEW_BROWSING_DATA_ALL,
                                    wxDateTime since = {}) override;
+#endif // wxUSE_DATETIME
 #else
     virtual bool RunScript(const wxString& javascript, wxString* output = nullptr) const override;
 #endif
@@ -211,6 +221,14 @@ private:
     GDBusServer *m_dbusServer;
     GDBusProxy *m_extension;
 
+    // Set to true after waiting for the extension to connect for the first
+    // time, so that we don't wait for it again if it never does.
+    mutable bool m_alreadyWaitedForExtension = false;
+
+    // IDs of "script-message-received" signal handlers connected by
+    // AddScriptMessageHandler() indexed by the handler name.
+    std::unordered_map<wxString, gulong> m_scriptMessageHandlers;
+
     static wxSharedPtr<wxWebViewHistoryItem>
     CreateHistoryItemFromWKItem(WebKitBackForwardListItem* gtkitem);
 #endif
@@ -224,7 +242,7 @@ public:
     virtual wxWebView* Create() override { return new wxWebViewWebKit; }
     virtual wxWebView* Create(wxWindow* parent,
                               wxWindowID id,
-                              const wxString& url = wxWebViewDefaultURLStr,
+                              const wxString& url = wxASCII_STR(wxWebViewDefaultURLStr),
                               const wxPoint& pos = wxDefaultPosition,
                               const wxSize& size = wxDefaultSize,
                               long style = 0,

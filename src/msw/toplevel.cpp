@@ -306,6 +306,7 @@ WXLRESULT wxTopLevelWindowMSW::MSWWindowProc(WXUINT message, WXWPARAM wParam, WX
                 }
 
 #ifndef __WXUNIVERSAL__
+#if wxUSE_MENUS
                 // We need to generate events for the custom items added to the
                 // system menu if it had been created (and presumably modified).
                 // As SC_SIZE is the first of the system-defined commands, we
@@ -316,6 +317,7 @@ WXLRESULT wxTopLevelWindowMSW::MSWWindowProc(WXUINT message, WXWPARAM wParam, WX
                     if ( m_menuSystem->MSWCommand(0 /* unused anyhow */, id) )
                         processed = true;
                 }
+#endif // wxUSE_MENUS
 #endif // #ifndef __WXUNIVERSAL__
             }
             break;
@@ -503,6 +505,23 @@ bool wxTopLevelWindowMSW::Create(wxWindow *parent,
     {
         EnableCloseButton(false);
     }
+    else
+    {
+        // Work around a Windows bug: the system menu is created on demand
+        // (it's a Win16 optimization se
+        // https://devblogs.microsoft.com/oldnewthing/20100528-00/?p=13893/)
+        // and -- the buggy part -- when it does get created, its handle is
+        // owned by the process which called GetSystemMenu() which might not be
+        // this process at all but, for example, Explorer, which apparently
+        // needs the system menu to show the taskbar icon for the application.
+        // Because of this, if Explorer is killed, our system menu HMENU
+        // becomes invalid and using it breaks in weird ways (see #26799).
+        //
+        // Eagerly create the system menu here to avoid this problem. Note that
+        // EnableCloseButton() already calls GetSystemMenu() so we don't need
+        // to do it in the "if" branch above.
+        ::GetSystemMenu(GetHwnd(), FALSE);
+    }
 
     // for standard dialogs the dialog manager generates WM_CHANGEUISTATE
     // itself but for custom windows we have to do it ourselves in order to
@@ -510,14 +529,17 @@ bool wxTopLevelWindowMSW::Create(wxWindow *parent,
     // focus rectangles) work under Win2k+
     MSWUpdateUIState(UIS_INITIALIZE);
 
-    wxMSWDarkMode::EnableForTLW(GetHwnd());
+    if ( wxMSWDarkMode::IsActive() )
+        MSWSetDarkOrLightMode();
 
     return true;
 }
 
 wxTopLevelWindowMSW::~wxTopLevelWindowMSW()
 {
+#if wxUSE_MENUS
     delete m_menuSystem;
+#endif // wxUSE_MENUS
 
     SendDestroyEvent();
 }
@@ -1221,6 +1243,7 @@ void wxTopLevelWindowMSW::RequestUserAttention(int flags)
 wxMenu *wxTopLevelWindowMSW::MSWGetSystemMenu() const
 {
 #ifndef __WXUNIVERSAL__
+#if wxUSE_MENUS
     if ( !m_menuSystem )
     {
         HMENU hmenu = ::GetSystemMenu(GetHwnd(), FALSE);
@@ -1246,6 +1269,7 @@ wxMenu *wxTopLevelWindowMSW::MSWGetSystemMenu() const
         // correct but doesn't seem to have any serious drawbacks.
         m_menuSystem->SetInvokingWindow(self);
     }
+#endif // wxUSE_MENUS
 #endif // #ifndef __WXUNIVERSAL__
 
     return m_menuSystem;

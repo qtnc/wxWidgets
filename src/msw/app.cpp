@@ -56,6 +56,7 @@
 #include "wx/msw/dc.h"
 #include "wx/msw/ole/oleutils.h"
 #include "wx/msw/private/darkmode.h"
+#include "wx/msw/private/imm.h"
 #include "wx/msw/private/timer.h"
 
 #if wxUSE_TOOLTIPS
@@ -494,6 +495,17 @@ bool wxApp::Initialize(int& argc_, wxChar **argv_)
         MSWEnableDarkMode(darkMode > 1 ? DarkMode_Always : DarkMode_Auto);
     }
 
+    // This can be useful when running on a desktop without text services
+    // support, e.g. one created by CreateDesktop() to run GUI tests without
+    // showing them, as activating the IME, which happens e.g. on each
+    // SetFocus() call, blocks for a couple of seconds there.
+    if ( wxSystemOptions::GetOptionInt("msw.disable-ime") )
+    {
+        const wxIMMFunctions& imm = wxIMMFunctions::Get();
+        if ( imm.IsOk() )
+            imm.DisableIME(static_cast<DWORD>(-1));
+    }
+
     callBaseCleanup.Dismiss();
 
     // We need to set the app user model ID before doing anything UI-related if
@@ -564,15 +576,6 @@ const wxChar *wxApp::GetRegisteredClassName(const wxChar *name,
             return gs_regClassesInfo[n].GetRequestedName(flags);
     }
 
-    // In dark mode, use the dark background brush instead of specified colour
-    // which would result in light background.
-    HBRUSH hbrBackground;
-    if ( wxMSWDarkMode::IsActive() )
-        hbrBackground = wxMSWDarkMode::GetBackgroundBrush();
-    else
-        hbrBackground = (HBRUSH)wxUIntToPtr(bgBrushCol + 1);
-
-
     // we need to register this class
     WNDCLASS wndclass;
     wxZeroMemory(wndclass);
@@ -580,7 +583,7 @@ const wxChar *wxApp::GetRegisteredClassName(const wxChar *name,
     wndclass.lpfnWndProc   = (WNDPROC)wxWndProc;
     wndclass.hInstance     = wxGetInstance();
     wndclass.hCursor       = ::LoadCursor(nullptr, IDC_ARROW);
-    wndclass.hbrBackground = hbrBackground;
+    wndclass.hbrBackground = (HBRUSH)wxUIntToPtr(bgBrushCol + 1);
     wndclass.style         = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS | extraStyles;
 
 

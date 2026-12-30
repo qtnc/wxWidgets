@@ -22,6 +22,7 @@
 #if wxUSE_RICHTOOLTIP
 
 #ifndef WX_PRECOMP
+    #include "wx/app.h"
     #include "wx/dcmemory.h"
     #include "wx/icon.h"
     #include "wx/region.h"
@@ -44,15 +45,16 @@
 #include "wx/textwrapper.h"
 
 #ifdef __WXMSW__
-    #if wxUSE_UXTHEME
-        #include "wx/msw/uxtheme.h"
-        #define HAVE_MSW_THEME
-    #endif
+    #include "wx/msw/uxtheme.h"
 #endif
 
 // ----------------------------------------------------------------------------
 // wxRichToolTipPopup: the popup window used by wxRichToolTip.
 // ----------------------------------------------------------------------------
+
+class wxRichToolTipPopup;
+
+static wxRichToolTipPopup* gs_currentRichToolTipPopup = nullptr;
 
 class wxRichToolTipPopup :
     public wxCustomBackgroundWindow<wxPopupTransientWindow>
@@ -89,7 +91,7 @@ public:
             // Determine the appropriate title font for the current platform.
             titleFont = labelTitle->GetFont();
 
-#ifdef HAVE_MSW_THEME
+#ifdef __WXMSW__
             // When using themes MSW tooltips use larger bluish version of the
             // normal font.
             if ( wxUxThemeIsActive() )
@@ -107,7 +109,7 @@ public:
                 labelTitle->SetForegroundColour(c);
             }
             else
-#endif // HAVE_MSW_THEME
+#endif // __WXMSW__
             {
                 // Everything else, including "classic" MSW look uses just the
                 // bold version of the base font.
@@ -129,7 +131,7 @@ public:
         wxTextSizerWrapper wrapper(this);
         wxSizer* sizerText = wrapper.CreateSizer(message, -1 /* No wrapping */);
 
-#ifdef HAVE_MSW_THEME
+#ifdef __WXMSW__
         if ( icon.IsOk() && wxUxThemeIsActive() )
         {
             // Themed tooltips under MSW align the text with the title, not
@@ -141,7 +143,7 @@ public:
 
             sizerText = sizerTextIndent;
         }
-#endif // HAVE_MSW_THEME
+#endif // __WXMSW__
         sizerTop->Add(sizerText,
                         wxSizerFlags().DoubleBorder(wxLEFT|wxRIGHT|wxBOTTOM)
                                       .Centre());
@@ -159,12 +161,18 @@ public:
         Layout();
     }
 
+    ~wxRichToolTipPopup()
+    {
+        if ( gs_currentRichToolTipPopup == this )
+            gs_currentRichToolTipPopup = nullptr;
+    }
+
     void SetBackgroundColours(wxColour colStart, wxColour colEnd)
     {
         if ( !colStart.IsOk() )
         {
             // Determine the best colour(s) to use on our own.
-#ifdef HAVE_MSW_THEME
+#ifdef __WXMSW__
             if ( wxUxThemeIsActive() )
             {
                 wxUxThemeHandle hTheme(GetParent(), L"TOOLTIP");
@@ -179,7 +187,7 @@ public:
                                                                {0x40, 0x40, 0x20});
             }
             else
-#endif // HAVE_MSW_THEME
+#endif // __WXMSW__
             {
                 // In wxGTK wxSYS_COLOUR_INFOBK typically uses alpha channel
                 // and this doesn't work as wxPopupWindow background currently,
@@ -232,6 +240,11 @@ public:
         Popup();
     }
 
+    void DismissRichToolTip()
+    {
+        DismissAndNotify();
+    }
+
     void SetTimeoutAndShow(unsigned timeout, unsigned delay)
     {
         if ( !timeout && !delay )
@@ -254,6 +267,12 @@ public:
 protected:
     virtual void OnDismiss() override
     {
+        if ( gs_currentRichToolTipPopup == this )
+            gs_currentRichToolTipPopup = nullptr;
+
+        if ( wxTheApp->IsScheduledForDestruction(this) )
+            return;
+
         Destroy();
     }
 
@@ -262,10 +281,10 @@ private:
     // smarter in the future.
     static int GetTipHeight()
     {
-#ifdef HAVE_MSW_THEME
+#ifdef __WXMSW__
         if ( wxUxThemeIsActive() )
             return 20;
-#endif // HAVE_MSW_THEME
+#endif // __WXMSW__
 
         return 15;
     }
@@ -577,6 +596,16 @@ private:
     wxDECLARE_NO_COPY_CLASS(wxRichToolTipPopup);
 };
 
+static void DismissCurrentRichToolTipPopup()
+{
+    if ( !gs_currentRichToolTipPopup )
+        return;
+
+    wxRichToolTipPopup* const popup = gs_currentRichToolTipPopup;
+    gs_currentRichToolTipPopup = nullptr;
+    popup->DismissRichToolTip();
+}
+
 // ----------------------------------------------------------------------------
 // wxRichToolTipGenericImpl: generic implementation of wxRichToolTip.
 // ----------------------------------------------------------------------------
@@ -640,6 +669,8 @@ void wxRichToolTipGenericImpl::SetTitleFont(const wxFont& font)
 
 void wxRichToolTipGenericImpl::ShowFor(wxWindow* win, const wxRect* rect)
 {
+    DismissCurrentRichToolTipPopup();
+
     wxRichToolTipPopup* const popup = new wxRichToolTipPopup
                                           (
                                             win,
@@ -649,6 +680,7 @@ void wxRichToolTipGenericImpl::ShowFor(wxWindow* win, const wxRect* rect)
                                             m_tipKind,
                                             m_titleFont
                                           );
+    gs_currentRichToolTipPopup = popup;
 
     popup->SetBackgroundColours(m_colStart, m_colEnd);
 
